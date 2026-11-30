@@ -4,6 +4,15 @@
 
 ---
 
+## [7.15.15] - 2026-11-30
+### Docs & Fixed (開發文件同步)
+
+- **PWA 應用資訊修正 (`manifest.json`)**：`id`、名稱與描述原沿用姊妹作 TopClash（「現代海陸空聯合作戰」），改為 TopWarlords 正確名稱與描述；`id` 改為 `topwarlords-game-app`（舊 github.io 安裝版已隨 GitHub Pages 停用失效，不影響現有玩家）。
+- **README 全面更新**：新增線上遊玩網址、部署章節、開發流程（版本號、資料匯出、平衡守門與快照）、CI 測試清單；修正國別人數（日本 38、韓國 12）、補上十組歷史羈絆、無雙切入演出、Google 登入與線上對戰說明，專案架構目錄補齊現有 JS 模組與 `tools/`。
+- **`docs/FIREBASE_ISOLATION_SPEC.md`**：新增「部署現況」章節，兩作已分屬不同 Vercel 網域，RTDB 節點隔離規則仍須持續遵守。
+- **`docs/MUSOU_VFX_TASKS.md`**：標註任務書已完成並存檔，列出與現行實作不同之處（切入時長、精簡節奏規則、招式名以 `musou-data.js` 為準）。
+- **程式註解**：`js/cloud-sync.js`、`js/firebase-config.js` 檔頭由 TopClash 更正為 TopWarlords。
+
 ## [7.15.14] - 2026-11-28
 ### Changed (主站改為 Vercel)
 

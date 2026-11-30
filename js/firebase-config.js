@@ -1,5 +1,5 @@
 /**
- * TopClash 全站統一 Firebase 配置 (Compat & Modular)
+ * TopWarlords 全站統一 Firebase 配置（與姊妹作 TopClash 共用同一專案） (Compat & Modular)
  * 供 telemetry.js、firebase-tourney.js 及 cloud-sync.js 共用
  */
 window.TOPCLASH_FIREBASE_CONFIG = {

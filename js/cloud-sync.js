@@ -1,5 +1,5 @@
 /**
- * TopClash 雲端指揮官帳號與跨裝置存檔核心模組 (v5.9.106)
+ * TopWarlords 雲端指揮官帳號與跨裝置存檔核心模組（源自 TopClash v5.9.106）
  * 整合 Firebase Google Authentication、RTDB 指揮官存檔與狀態廣播
  */
 const CloudSync = (() => {

@@ -1,15 +1,18 @@
 {
-  "id": "topclash-game-app",
-  "name": "頂尖對戰：15元聯合作戰",
-  "short_name": "頂尖對戰",
-  "description": "15元預算制現代海陸空聯合作戰兵棋與世界盃淘汰錦標賽",
+  "id": "topwarlords-game-app",
+  "name": "TopWarlords 頂尖對戰：15元名將聯合作戰",
+  "short_name": "頂尖名將",
+  "description": "用 $15 軍令預算從 125 位日韓中歷史名將組建五大兵團，3D 古戰場推演與天梯爭霸",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "background_color": "#0b111e",
   "theme_color": "#0f172a",
   "orientation": "any",
-  "categories": ["games", "strategy"],
+  "categories": [
+    "games",
+    "strategy"
+  ],
   "icons": [
     {
       "src": "assets/icons/icon-192.png",

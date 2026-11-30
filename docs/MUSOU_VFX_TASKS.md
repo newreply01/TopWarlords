@@ -4,6 +4,11 @@
 > 專案根目錄：`D:\TopWarlords`（GitHub `newreply01/TopWarlords`，分支 `main`）。
 > 已定案的決策：**走 Level 1（切入演出）+ Level 2（招牌 3D 特效）**；**切入演出採完整版 1.5 秒**；招式名以本文件 §7 為準（不得自行改名）。
 
+> **📦 存檔狀態（v7.15.15 註記）**：本任務書所列 Phase 0–5 已全部實作完成，以下內容保留為設計參考，**不再作為現行規格**。與現況不同之處：
+> - 專案路徑為 `D:\Antigravity_WorkSpace\TopWarlords`，本機已有 Node.js；版本號改以 `python tools/bump_version.py X.Y.Z` 一次同步。
+> - 切入演出時長：完整版 2400 ms、精簡版 1600 ms（2× 速 ≤1750 ms、3× 速 ≤1300 ms）；戰鬥實際只凍結開場 `lead` 420／260 ms。$1～$3 武將即使在完整模式也走精簡節奏；同時 2 位以上觸發亦改精簡。實作見 `js/musou-cutin.js` 的 `computeDurationMs()`。
+> - 副標顯示「戰法「技能名」」；部分招式名已依正史修訂（見 CHANGELOG v7.15.11、v7.15.12），以 `js/musou-data.js` 為準，§7 名單僅供參考。
+
 ---
 
 ## 0. 必讀：專案規則（違反即視為未完成）

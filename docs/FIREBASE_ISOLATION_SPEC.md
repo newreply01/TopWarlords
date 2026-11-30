@@ -1,10 +1,19 @@
 # TopWarlords 跨專案 Firebase 與本機儲存隔離設計規格
 
-**版本**：`v7.12.0`  
+**版本**：`v7.12.0`（部署章節更新於 `v7.15.15`）  
 **適用專案**：頂尖對戰：15元名將聯合作戰 (`TopWarlords`，`gameId: 'topwarlords'`)  
 **共用資料庫**：Firebase Realtime Database (`top-game-913c0-default-rtdb`)
 
 ---
+
+## 部署現況（v7.15.14 起）
+
+| 專案 | 網域 | 備註 |
+| :--- | :--- | :--- |
+| TopWarlords | `https://topwarlords.vercel.app/` | GitHub Pages 已停用；Firebase Auth 授權網域僅保留此網域 |
+| TopClash | `https://topclash.vercel.app/` | 共用同一 Firebase 專案與 RTDB |
+
+兩作已分屬不同網域（不同 origin），瀏覽器 `localStorage`／`sessionStorage` 不再互通。本機儲存鍵名前綴隔離仍維持，以防未來再部署到同一網域；RTDB 節點層級的隔離（`gameId`、`WL_`／`TC_` 前綴）則不受網域影響、必須持續遵守。
 
 ## 0. v7.12.0 安全與管理員驗證強化
 
@@ -26,7 +35,7 @@
 
 ## 1. 背景與架構選型（方案 A + B 混合架構）
 
-`TopWarlords`（古代名將版）與前作 `TopClash`（現代軍武版）共用同一個 Firebase Realtime Database 實例，且可能部署於同一 GitHub Pages 網域（`https://<user>.github.io/<repo>`，同源共用瀏覽器 `localStorage` / `sessionStorage`）。
+`TopWarlords`（古代名將版）與前作 `TopClash`（現代軍武版）共用同一個 Firebase Realtime Database 實例，早期曾部署於同一 GitHub Pages 網域（`https://<user>.github.io/<repo>`，同源共用瀏覽器 `localStorage` / `sessionStorage`）；現已各自部署於 Vercel，見上方「部署現況」。
 
 實測該 RTDB Security Rules 僅開放既定 6 個頂層節點（`commanders`、`tournaments`、`pvp_rooms`、`ladder_ghosts`、`global_stats`、`global_presence`），直接對新增根節點（例如 `/warlords`）寫入會觸發 `HTTP 401 Permission denied`。因此在不更動 Firebase Console Rules 的前提下，採用**「既定節點內子命名空間 + 鍵名前綴 + `gameId` 雙向防衛 + 同源儲存鍵名分離」**（方案 A + B 混合架構），確保與姊妹作 **100% 互不覆蓋、互不混房、互不污染天梯與統計**。
 

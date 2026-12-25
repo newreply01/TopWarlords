@@ -3195,6 +3195,7 @@ function handleDailyPlanChange(val) {
 /* ---------- 離開/清理戰鬥推演與檢視戰場 ---------- */
 function exitActiveBattle() {
   playToken++; // 中止推演循環
+  window.SoundEngine?.stopBattlefield?.();
   $('#battleIntelDialog')?.close();
   if (typeof Battle3DEngine !== 'undefined') {
     Battle3DEngine.clearAllTokens();
@@ -3263,33 +3264,60 @@ $('#battleIntelDialog')?.addEventListener('close', () => {
 $('#battleIntelDialog')?.addEventListener('cancel', event => {
   if (!is3DVisible) event.preventDefault();
 });
-$('#btnToggle3DView')?.addEventListener('click', () => {
-  is3DVisible = !is3DVisible;
-  const wrap = $('#battle3DWrapper');
+/* 戰場畫面每場固定一種（預設 3D）：兩套畫面同時待命會重複運算，手機尤其吃力。
+   戰鬥中按下按鈕只記住偏好，於下一場（含重播）生效；唯一例外是 3D 資源被系統回收時的自動退回。 */
+let battleViewPref = LS.get('wl15_battle_view', '3d') === '2d' ? '2d' : '3d';
+
+function syncBattleViewButton() {
   const btn = $('#btnToggle3DView');
+  if (!btn) return;
+  const current = is3DVisible ? '3d' : '2d';
+  const queued = battleViewPref !== current;
+  btn.textContent = queued ? `✓ 下一場 ${battleViewPref.toUpperCase()}` : `下一場改 ${is3DVisible ? '2D' : '3D'}`;
+  btn.setAttribute('aria-pressed', String(queued));
+  btn.title = queued
+    ? `已設定：下一場改用 ${battleViewPref.toUpperCase()} 畫面（再按一次取消）`
+    : `本場固定使用 ${current.toUpperCase()} 畫面；點擊可設定下一場改用 ${is3DVisible ? '2D 戰報' : '3D 沙盤'}`;
+}
+
+function applyBattleView(view) {
+  is3DVisible = view !== '2d';
+  const wrap = $('#battle3DWrapper');
   if (wrap) wrap.hidden = !is3DVisible;
-  if (btn) {
-    btn.textContent = is3DVisible ? '切換至 2D' : '切換至 3D';
-    btn.setAttribute('aria-expanded', String(is3DVisible));
-  }
-  if (typeof Battle3DEngine !== 'undefined') {
-    Battle3DEngine.toggleMode(is3DVisible);
-  }
+  if (typeof Battle3DEngine !== 'undefined') Battle3DEngine.toggleMode(is3DVisible);
+  syncBattleViewButton();
   syncBattleIntelMode();
+}
+
+$('#btnToggle3DView')?.addEventListener('click', () => {
+  battleViewPref = battleViewPref === '3d' ? '2d' : '3d';
+  LS.set('wl15_battle_view', battleViewPref);
+  syncBattleViewButton();
+  const now = is3DVisible ? '3d' : '2d';
+  toast(battleViewPref === now
+    ? `已取消切換，下一場維持 ${now.toUpperCase()} 畫面`
+    : `🎬 下一場起改用 ${battleViewPref === '2d' ? '2D 戰報' : '3D 沙盤'}；本場維持 ${now.toUpperCase()}，避免中途切換造成卡頓`);
+});
+syncBattleViewButton();
+window.addEventListener('soundengine:enabled', () => {
+  const live = lastBattleRes && !lastBattleRes._finished && !$('#viewBattle').hidden;
+  if (!live) return;
+  SoundEngine.startBattlefield(0.7);
+  if (paused) SoundEngine.setBattlefieldPaused(true);
 });
 
-/* WebGL 情境遺失（行動裝置常見）：自動退回 2D 戰報，避免整片黑畫面；恢復後提示可切回 3D */
+/* WebGL 情境遺失（行動裝置常見）：自動退回 2D 戰報，避免整片黑畫面；恢復後下一場自動回到 3D */
 let autoFellBackTo2D = false;
 window.addEventListener('battle3d:contextlost', () => {
   if (!is3DVisible) return;
   autoFellBackTo2D = true;
-  $('#btnToggle3DView')?.click();
+  applyBattleView('2d');
   toast('⚠️ 3D 繪圖資源被系統回收，已自動切換為 2D 戰報；戰鬥進度不受影響。');
 });
 window.addEventListener('battle3d:contextrestored', () => {
   if (!autoFellBackTo2D) return;
   autoFellBackTo2D = false;
-  toast('✅ 3D 繪圖已恢復，可點擊「切換至 3D」返回沙盤。');
+  toast('✅ 3D 繪圖已恢復，下一場會自動使用 3D 沙盤。');
 });
 
 /* ---------- 模式切換與預算修剪 ---------- */
@@ -4905,6 +4933,43 @@ function setSideHero(side, unit, action, subtext) {
   }
 }
 
+/* 戰報以「最新在最上方」呈現。每個 frame 只寫一次，正常播放與跳過動畫共用同一套輸出。 */
+function logBattleFrame(log, res, frame) {
+  if (!log || log._battle !== res) {
+    if (!log) return;
+    log._battle = res;
+    log._loggedFrames = new Set();
+  }
+  if (log._loggedFrames.has(frame)) return;
+  log._loggedFrames.add(frame);
+  const block = document.createDocumentFragment();
+  const head = document.createElement('div');
+  head.className = 'head';
+  head.textContent = '▌' + frame.title;
+  block.prepend(head);
+  for (const ln of frame.lines) {
+    const row = document.createElement('div');
+    row.className = `s${ln.side} ${ln.kind}`;
+    const brevityBadge = ln.brevity ? `<span class="brevity-tag ${ln.kind}">${esc(ln.brevity)}</span>` : '';
+    row.innerHTML = `${brevityBadge}<span class="log-text">${esc(ln.text)}</span>${ln.matchup ? `<span class="matchup-tag">${esc(ln.matchup)}</span>` : ''}`;
+    block.prepend(row);
+  }
+  log.prepend(block);
+  if (!is3DVisible || $('#battleIntelDialog')?.open) log.scrollTop = 0; // 看不見時不必為捲動位置強制重算版面
+}
+
+/* 2D 戰報的節奏：逐擊推進，戰法多留一拍；不需要 3D 引擎計時 */
+async function play2DVolley(lines, onImpact, tempo, cancelled) {
+  for (const ln of lines) {
+    if (cancelled()) return;
+    onImpact(ln);
+    const beat = ln.skillActivation || ln.ambushActivation ? 520 : ['kill', 'capture'].includes(ln.kind) ? 420 : !ln.auid || ln.kind === 'info' ? 90 : 230;
+    await sleep(beat / tempo);
+  }
+  await sleep(240 / tempo);
+}
+
+let battlefieldPrepared = false; // 3D 場景是否已建立並完成預熱
 async function showBattle(res, opts = {}) {
   lastBattleRes = res;
   if (res) res._finished = false;
@@ -4917,7 +4982,9 @@ async function showBattle(res, opts = {}) {
   const viewTournament = $('#viewTournament'); if (viewTournament) viewTournament.hidden = true;
   hideTooltip();
   $('#viewBattle').hidden = false;
-  syncBattleIntelMode();
+  const engine3D = typeof Battle3DEngine !== 'undefined' && !Battle3DEngine.isContextLost?.() ? Battle3DEngine : null;
+  applyBattleView(battleViewPref === '3d' && engine3D ? '3d' : '2d');
+  const fieldEngine = is3DVisible ? engine3D : null; // 2D 場次完全不啟動 3D 運算
   fitBattleViewport();
   $('#viewBattle').dataset.battlePanel = 'log';
   $('#battlePanelTabs')?.querySelectorAll('[data-battle-panel]').forEach(tab => {
@@ -4983,19 +5050,36 @@ async function showBattle(res, opts = {}) {
   }
 
   // 初始化並載入 3D 古戰場推演沙盤與合戰鼓角配樂
+  const muster = $('#battleMuster');
   try {
     if (typeof SoundEngine !== 'undefined') {
       if (typeof SoundEngine.playBgm === 'function') SoundEngine.playBgm('battle');
+      SoundEngine.startBattlefield?.(0.22);
       if (typeof SoundEngine.play === 'function') SoundEngine.play('battleStart');
     }
     const c3d = $('#battle3DCanvas');
-    if (c3d && typeof Battle3DEngine !== 'undefined') {
-      Battle3DEngine.init(c3d);
-      Battle3DEngine.loadBattle(res);
-      Battle3DEngine.pauseAnimationLoop(false);
+    if (c3d && fieldEngine) {
+      // 第一場要建立場景與編譯著色器（約 2～4 秒）：先蓋上過場再動工，避免畫面看似當掉
+      if (muster && !battlefieldPrepared) {
+        muster.hidden = false;
+        await new Promise(resolve => setTimeout(resolve, 60));
+        if (token !== playToken) return;
+      }
+      fieldEngine.init(c3d);
+      fieldEngine.loadBattle(res);
+      fieldEngine.pauseAnimationLoop(false);
+      await fieldEngine.prewarmEffects?.();
+      battlefieldPrepared = true;
+      if (res._finished && token === playToken) fieldEngine.syncBattleResult(res); // 過場中就按了跳過：直接擺成終局戰場
+      if (token !== playToken || res._finished) return;
+    } else if (engine3D) {
+      engine3D.clearAllTokens();
+      engine3D.pauseAnimationLoop(true);
     }
   } catch (e3d) {
     console.warn('Battle3DEngine init warning:', e3d);
+  } finally {
+    if (muster) muster.hidden = true;
   }
 
   // 初始化左右全景大圖（預設各取第一順位旗艦裝備）
@@ -5025,6 +5109,7 @@ async function showBattle(res, opts = {}) {
   $('#battleRecentEvents').replaceChildren();
   clearBattleSkillTickers();
   $('#battleLog').innerHTML = '';
+  $('#battleLog')._battle = null;
   $('#phaseTitle').textContent = '戰 場 就 緒';
   const initTimer = $('#camTimer');
   if (initTimer) initTimer.textContent = '00:00';
@@ -5110,14 +5195,19 @@ async function showBattle(res, opts = {}) {
       if (f.phase !== curPhase) {
         document.querySelectorAll('.ph').forEach(p => { const n = +p.dataset.p; p.className = 'ph' + (n < f.phase ? ' done' : n === f.phase ? ' on' : ''); });
         curPhase = f.phase;
+        window.SoundEngine?.setBattleIntensity?.([0.3, 0.42, 0.66, 1][curPhase] ?? 1);
         if (curPhase === 1 && radarEl) radarEl.classList.add('emp-active');
         else if (radarEl) radarEl.classList.remove('emp-active');
         updateHoloPhase(curPhase);
       }
-      if ((enteringMelee || f.finale === 'charge') && typeof Battle3DEngine !== 'undefined') {
+      if (enteringMelee || f.finale === 'charge') {
         $('#phaseTitle').textContent = '兩 軍 衝 陣 · 白 刃 交 鋒';
         const chargeMs = skip ? 0 : Math.max(500, Math.round(950 / Math.max(1, speed * 0.75)));
-        await Battle3DEngine.beginFinalCharge(chargeMs, f.finale === 'charge');
+        if (fieldEngine) await fieldEngine.beginFinalCharge(chargeMs, f.finale === 'charge');
+        else {
+          if (!skip) window.SoundEngine?.play?.('battle_cry');
+          await sleep(600);
+        }
         if (token !== playToken || res._finished) return;
       }
       sec++;
@@ -5129,18 +5219,7 @@ async function showBattle(res, opts = {}) {
       }
       $('#phaseTitle').textContent = f.title;
       $('#fieldPhase').textContent = ['', '先制破陣', '突騎與箭雨', '全軍白刃交鋒'][f.phase];
-      const h = document.createElement('div'); h.className = 'head'; h.textContent = '▌' + f.title;
-      log.prepend(h);
-      for (const ln of f.lines) {
-        if (token !== playToken || res._finished) return;
-        const d = document.createElement('div');
-        d.className = `s${ln.side} ${ln.kind}`;
-        const brevityBadge = ln.brevity ? `<span class="brevity-tag ${ln.kind}">${esc(ln.brevity)}</span>` : '';
-        d.innerHTML = `${brevityBadge}<span class="log-text">${esc(ln.text)}</span>${ln.matchup ? `<span class="matchup-tag">${esc(ln.matchup)}</span>` : ''}`;
-        // 反敘倒序插入：最新戰況出現在最上方
-        log.prepend(d);
-        log.scrollTop = 0;
-      }
+      logBattleFrame(log, res, f);
       const onImpact = ln => {
         if (token !== playToken || res._finished || skip) return;
         if (ln.tuid && ln.hpAfter !== undefined) {
@@ -5205,8 +5284,8 @@ async function showBattle(res, opts = {}) {
         while (recent.children.length > 2) recent.lastElementChild.remove();
       };
       const effectiveTempo = f.phase < 3 ? speed * 1.12 : speed * 0.92;
-      if (typeof Battle3DEngine !== 'undefined') await Battle3DEngine.playVolley(f.lines, onImpact, effectiveTempo, f.hp);
-      else f.lines.forEach(onImpact);
+      if (fieldEngine) await fieldEngine.playVolley(f.lines, onImpact, effectiveTempo, f.hp);
+      else await play2DVolley(f.lines, onImpact, f.phase < 3 ? 1.12 : 0.92, () => token !== playToken || res._finished);
       if (token !== playToken || res._finished) return;
       Object.keys(f.hp).forEach(uid => {
         setHp(uid, f.hp[uid], maxHp[uid]);
@@ -5221,7 +5300,8 @@ async function showBattle(res, opts = {}) {
     return;
   }
   if (token !== playToken || res._finished) return;
-  if (typeof Battle3DEngine !== 'undefined') Battle3DEngine.syncBattleResult(res);
+  if (fieldEngine) fieldEngine.syncBattleResult(res);
+  window.SoundEngine?.stopBattlefield?.(1.2);
   res._finished = true;
   if (radarEl) radarEl.classList.remove('emp-active');
   document.querySelectorAll('.ph').forEach(p => p.className = 'ph done');
@@ -5322,6 +5402,8 @@ function playFx(ln) {
 
   const aEl = ln.auid ? $('#bu-' + ln.auid) : null;
   const tEl = ln.tuid ? $('#bu-' + ln.tuid) : null;
+  // 3D 戰場蓋住兵牌與側翼大圖時不重繪它們：每次命中的強制重算版面正是手機掉幀主因之一
+  const panelsVisible = !is3DVisible || Boolean($('#battleIntelDialog')?.open);
 
   const aId = ln.auid ? ln.auid.split('-')[0] : null;
   const tId = ln.tuid ? ln.tuid.split('-')[0] : null;
@@ -5335,15 +5417,19 @@ function playFx(ln) {
 
     if (ln.side === 'A') {
       // 我方進擊 ➔ 左邊為主攻名將，右邊為受擊目標
-      setSideHero('A', aUnit, 'fire', aUnit.weapon);
-      setSideHero('B', tUnit, 'hit', ln.text);
+      if (panelsVisible) {
+        setSideHero('A', aUnit, 'fire', aUnit.weapon);
+        setSideHero('B', tUnit, 'hit', ln.text);
+      }
       if (sAtk) sAtk.textContent = `${aUnit.flag} ${aUnit.name}`;
       if (sTgt) sTgt.textContent = `${tUnit.flag} ${tUnit.name}`;
       if (sVec) sVec.textContent = isClashOfTitans ? `⚔️ 宿命對決・名將交鋒 ➔` : `⚡ [${aUnit.weapon ? aUnit.weapon.split(' ')[0] : '出擊'}] ➔`;
     } else {
       // 敵方進擊 ➔ 右邊為主攻名將，左邊為受擊目標
-      setSideHero('B', aUnit, 'fire', aUnit.weapon);
-      setSideHero('A', tUnit, 'hit', ln.text);
+      if (panelsVisible) {
+        setSideHero('B', aUnit, 'fire', aUnit.weapon);
+        setSideHero('A', tUnit, 'hit', ln.text);
+      }
       if (sAtk) sAtk.textContent = `${tUnit.flag} ${tUnit.name}`;
       if (sTgt) sTgt.textContent = `${aUnit.flag} ${aUnit.name}`;
       if (sVec) sVec.textContent = isClashOfTitans ? `⚔️ 宿命對決・名將交鋒 ➔` : `⚡ [${aUnit.weapon ? aUnit.weapon.split(' ')[0] : '突襲'}] ➔`;
@@ -5442,7 +5528,7 @@ function playFx(ln) {
   }
 
   // 3. 卡片高亮連動與開火後座力
-  if (aEl) {
+  if (aEl && panelsVisible) {
     aEl.classList.remove('active-attacker');
     void aEl.offsetWidth;
     aEl.classList.add('active-attacker');
@@ -5454,7 +5540,7 @@ function playFx(ln) {
     aEl.classList.add(recoilClass);
     setTimeout(() => aEl.classList.remove(recoilClass), 320 / speed);
   }
-  if (tEl) {
+  if (tEl && panelsVisible) {
     tEl.classList.remove('active-target');
     void tEl.offsetWidth;
     tEl.classList.add('active-target');
@@ -5464,7 +5550,7 @@ function playFx(ln) {
   if (is3DVisible) {
     if (tEl && (ln.kind === 'kill' || ln.kind === 'capture')) {
       tEl.classList.remove('hit-shake', 'kill-blast');
-      void tEl.offsetWidth;
+      if (panelsVisible) void tEl.offsetWidth;
       if (ln.kind === 'capture') tEl.dataset.deadLabel = '🪢 生擒';
       else delete tEl.dataset.deadLabel;
       tEl.classList.add('kill-blast', 'destroyed-badge');
@@ -5852,6 +5938,7 @@ function playFx(ln) {
 $('#btnPause')?.addEventListener('click', () => {
   paused = !paused;
   if (typeof Battle3DEngine !== 'undefined') Battle3DEngine.setAudioPaused(paused);
+  window.SoundEngine?.setBattlefieldPaused?.(paused);
   const btn = $('#btnPause');
   if (btn) {
     btn.textContent = paused ? '▶ 繼續' : '⏸ 暫停';
@@ -5881,6 +5968,7 @@ function fastForwardBattle(res, opts = {}) {
   if (is3DVisible) $('#battleIntelDialog').close();
   paused = false;
   skip = true;
+  window.SoundEngine?.stopBattlefield?.(0.4);
   wakeSleep();
   clearBattleSkillTickers();
 
@@ -5890,24 +5978,9 @@ function fastForwardBattle(res, opts = {}) {
   if (radarEl) radarEl.classList.remove('emp-active');
   const vb = $('#viewBattle');
 
-  // 1. 瞬發補齊日誌最後階段標題
+  // 1. 補齊尚未播放的回合戰報（標題＋全部明細），內容與完整播放一致
   const log = $('#battleLog');
-  if (log && res.frames) {
-    const existingHeads = new Set(Array.from(log.querySelectorAll('.head')).map(el => el.textContent.trim()));
-    const docFrag = document.createDocumentFragment();
-    for (const f of res.frames) {
-      const headKey = '▌' + f.title;
-      if (!existingHeads.has(headKey)) {
-        const h = document.createElement('div');
-        h.className = 'head';
-        h.textContent = headKey;
-        docFrag.appendChild(h);
-      }
-    }
-    if (docFrag.childNodes.length > 0) {
-      log.prepend(docFrag);
-    }
-  }
+  if (log && res.frames) res.frames.forEach(frame => logBattleFrame(log, res, frame));
 
   // 2. 立即將雙方全體裝備生命值更新為最終結算 HP 與陣亡樣式
   if (res.final) {
@@ -5917,7 +5990,7 @@ function fastForwardBattle(res, opts = {}) {
   }
 
   // 3. 推進三階段全數完成
-  if (typeof Battle3DEngine !== 'undefined') Battle3DEngine.syncBattleResult(res);
+  if (is3DVisible && typeof Battle3DEngine !== 'undefined') Battle3DEngine.syncBattleResult(res);
   document.querySelectorAll('.ph').forEach(p => p.className = 'ph done');
   const pTitle = $('#phaseTitle');
   if (pTitle) pTitle.textContent = '交 戰 結 束';
@@ -11298,7 +11371,8 @@ function setupCloudSyncModal() {
   })();
 
 
-window.__db15 = { state, startBattle, showBattle, fastForwardBattle, setMode, getGhostPool, applyTheme, toggleTheme, LadderEngine, renderLadderView, OnlinePvPEngine, getTournamentPlayerProfile, buildReplayShareUrl, openCloudSyncModal, CloudSync: (typeof CloudSync !== 'undefined' ? CloudSync : null), handleBo3RoundEnd, getBo3WinsNeeded, getBo3BanCount, randomDeck, openBo3CounterModal, renderTournamentView, handleTournamentRoundEnd, PvPTimerManager, startPvpDeploymentTimer, handlePlayerForfeit, autoFillAndSubmitPvpDeck };
+window.__db15 = {
+  applyBattleView, lastBattle: () => lastBattleRes, state, startBattle, showBattle, fastForwardBattle, setMode, getGhostPool, applyTheme, toggleTheme, LadderEngine, renderLadderView, OnlinePvPEngine, getTournamentPlayerProfile, buildReplayShareUrl, openCloudSyncModal, CloudSync: (typeof CloudSync !== 'undefined' ? CloudSync : null), handleBo3RoundEnd, getBo3WinsNeeded, getBo3BanCount, randomDeck, openBo3CounterModal, renderTournamentView, handleTournamentRoundEnd, PvPTimerManager, startPvpDeploymentTimer, handlePlayerForfeit, autoFillAndSubmitPvpDeck };
 /* 線上對戰公平性測試掛鉤（test/test_pvp_integrity.py） */
 window.__db15.pvp = { recordOnlinePvpResultFingerprint, resetOnlinePvpSessionState, handleOnlinePvpSubmit, handleOpponentDeckCommittedPacket, handleOpponentDeckReadyPacket, handleCombatStartSyncPacket, enqueuePvpInbound, deriveOnlinePvpSeed, normalizeFormations, budgetLimit };
 })();

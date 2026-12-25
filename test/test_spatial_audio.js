@@ -12,7 +12,7 @@ function node(kind) {
     stop() { this.stopped = true; this.onended(); }
   };
   for (const key of ['gain', 'frequency', 'pan', 'playbackRate']) {
-    result[key] = { setValueAtTime(value) { result.values[key] = value; } };
+    result[key] = { setValueAtTime(value) { result.values[key] = value; }, setTargetAtTime(value) { result.values[key] = value; } };
   }
   nodes.push(result);
   return result;
@@ -44,6 +44,10 @@ assert(nodes.find(n => n.kind === 'filter').values.frequency < 4000);
 assert.equal(nodes.find(n => n.kind === 'pan').values.pan, 0.7);
 engine._triggerBuffer('blade_clash_1', { gain: 0.8, distance: 30, pan: 0.7, spatial: true });
 assert.equal(engine.spatialSources.size, 1);
+const tail = nodes.filter(n => n.kind === 'gain').at(-1);
+const fullLevel = tail.values.gain;
+engine._triggerBuffer('blade_clash_1', { gain: 0.8, distance: 30, pan: 0.7, spatial: true });
+assert(tail.values.gain < fullLevel * 0.2, 'A repeated clip must fade out the tail of its previous voice');
 engine.stopSpatial();
 assert.equal(engine.spatialSources.size, 0);
 assert(nodes.some(n => n.kind === 'source' && n.stopped));
@@ -99,4 +103,46 @@ engine.playBattleFinale('draw', 'draw');
 assert(finaleCalls.some(c => c.key === 'strategy_gong'), 'Draw finale must sound the strategy gong');
 engine.stopFinale();
 
-console.log('PASS: spatial gain, distance filtering, panning, mute, rate limits and node cleanup.');
+// 戰場底層循環：開戰啟動、隨戰況升溫、暫停／背景靜音、結束時完整停止
+const loops = () => Object.entries(engine.battlefield.nodes);
+const targets = {};
+const loopNode = kind => {
+  const n = node(kind);
+  for (const key of ['gain', 'frequency']) {
+    n[key].setTargetAtTime = value => { n.target = value; };
+    n[key].cancelScheduledValues = () => {};
+  }
+  n.stop = () => { n.stopped = true; };
+  return n;
+};
+Object.assign(engine.ctx, {
+  createBufferSource: () => loopNode('source'), createGain: () => loopNode('gain'), createBiquadFilter: () => loopNode('filter')
+});
+engine.fieldBus = loopNode('gain');
+engine.buffers.battle_ambience = { duration: 16 };
+engine.startBattlefield(0.3);
+assert.deepEqual(loops().map(([key]) => key), ['battle_ambience'], 'Loops start with the clips already decoded');
+engine.buffers.battle_drums = { duration: 14 };
+engine._startBattlefieldLoop('battle_drums');
+assert.equal(loops().length, 2, 'A clip decoded later joins the running battlefield');
+assert(loops().every(([, n]) => n.src.loop && n.src.loopEnd > n.src.loopStart), 'Battlefield layers must loop');
+const level = key => engine.battlefield.nodes[key].gain.target;
+targets.calm = level('battle_ambience');
+engine.setBattleIntensity(1);
+targets.peak = level('battle_ambience');
+assert(targets.peak > targets.calm * 1.5 && level('battle_drums') > 0.3, 'Battlefield must swell with intensity');
+engine.setBattlefieldPaused(true);
+assert(level('battle_ambience') < 0.001 && level('battle_drums') < 0.001, 'Pausing silences the battlefield');
+engine.setBattlefieldHidden(true);
+engine.setBattlefieldHidden(false);
+assert(level('battle_ambience') < 0.001, 'Returning to the tab must not unmute a paused battle');
+engine.setBattlefieldPaused(false);
+assert.equal(level('battle_ambience'), targets.peak);
+const running = loops().map(([, n]) => n.src);
+engine.stopBattlefield();
+assert(engine.battlefield === null && running.every(src => src.stopped), 'Every loop must stop when the battle ends');
+engine.enabled = false;
+engine.startBattlefield(1);
+assert.equal(engine.battlefield, null, 'Muted games must not start battlefield loops');
+
+console.log('PASS: spatial gain, distance filtering, panning, mute, rate limits, node cleanup and battlefield loops.');

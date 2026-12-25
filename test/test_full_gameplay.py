@@ -368,7 +368,14 @@ try:
             Battle3DEngine.pauseAnimationLoop(true);
         }""")
 
+        # 戰場畫面整場固定：按鈕只預約下一場，不得中途切換
         page.locator("#btnToggle3DView").click()
+        assert page.locator("#battle3DWrapper").is_visible(), "Battle view switched in the middle of a match"
+        assert page.evaluate("() => JSON.parse(localStorage.getItem('wl15_battle_view'))") == "2d", "Next-match view preference was not saved"
+        assert "下一場 2D" in page.locator("#btnToggle3DView").inner_text()
+        page.locator("#btnToggle3DView").click()
+        assert page.evaluate("() => JSON.parse(localStorage.getItem('wl15_battle_view'))") == "3d", "Queued view change could not be cancelled"
+        page.evaluate("() => window.__db15.applyBattleView('2d')")
         assert page.locator("#battle3DWrapper").is_hidden()
         for width, height in [(2560, 1440), (1680, 900), (1100, 800), (1024, 768), (900, 1200), (390, 844)]:
             page.set_viewport_size({"width": width, "height": height})
@@ -413,7 +420,7 @@ try:
                 }""")
                 assert vertical["valid"], f"{team} 2D cards are not stacked vertically at {width}px: {vertical}"
         page.set_viewport_size({"width": 1280, "height": 720})
-        page.locator("#btnToggle3DView").click()
+        page.evaluate("() => window.__db15.applyBattleView('3d')")
         assert page.locator("#battle3DWrapper").is_visible()
 
         # 5. 測試跳過動畫秒速結算 (#btnSkip)
@@ -435,6 +442,22 @@ try:
         page.wait_for_selector("#rReview", state="visible", timeout=10000)
         assert page.locator("#rReview").is_visible(), "AAR result did not render"
         assert page.locator("#resultCard .result-analytics-card").is_visible(), "Tactical analytics breakdown card did not render"
+
+        # 跳過動畫後的戰報必須與完整播放逐行相同（最新在最上方），且不得重複
+        log_check = page.evaluate("""() => {
+            const res = window.__db15.lastBattle();
+            const expected = [];
+            for (const frame of res.frames) {
+                expected.push('▌' + frame.title);
+                for (const line of frame.lines) expected.push(line.text);
+            }
+            const actual = [...document.querySelectorAll('#battleLog > div')].map(row =>
+                row.classList.contains('head') ? row.textContent : row.querySelector('.log-text').textContent);
+            return { expected: expected.reverse(), actual };
+        }""")
+        assert len(log_check["expected"]) > 10, "Skip regression fixture has no battle detail"
+        assert log_check["actual"] == log_check["expected"], \
+            f"Skipped battle log differs from full playback: {len(log_check['actual'])} rows vs {len(log_check['expected'])}"
         assert page.locator("#rExitBattle").is_visible(), "Direct battle exit action is missing"
         page.locator("#rExitBattle").click()
         assert page.locator("#viewBattle").evaluate("el => el.hidden"), "Battle view stayed open after AAR exit"

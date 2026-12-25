@@ -30,9 +30,9 @@ const BattleFigures = (() => {
     const box = (size, color, position, rotation) =>
       add(new THREE.BoxGeometry(...size), color, position, [1, 1, 1], rotation);
     const ellipsoid = (size, color, position, rotation) =>
-      add(new THREE.SphereGeometry(1, 8, 6), color, position, size, rotation);
+      add(new THREE.SphereGeometry(1, 6, 5), color, position, size, rotation);
     const shaft = (top, bottom, height, color, position, rotation) =>
-      add(new THREE.CylinderGeometry(top, bottom, height, 7), color, position, [1, 1, 1], rotation);
+      add(new THREE.CylinderGeometry(top, bottom, height, 5), color, position, [1, 1, 1], rotation);
     const mounted = cat === 'air';
     const robe = cat === 'support';
     const heavy = cat === 'armor';
@@ -50,7 +50,7 @@ const BattleFigures = (() => {
         box([0.08, 0.05, 0.07], dark, [0, 0.817, 0]);
         box([0.027, 0.25, 0.018], dark, [0, 0.55, 0.065]);
       } else {
-        add(new THREE.SphereGeometry(0.056, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        add(new THREE.SphereGeometry(0.056, 7, 4, 0, Math.PI * 2, 0, Math.PI * 0.58),
           steel, [0, 0.772, 0], [1, 0.85, 1.05]);
         box([0.011, 0.065, 0.013], edge, [0, 0.751, 0.052]);
         box([0.105, 0.053, 0.018], steel, [0, 0.714, -0.045]);
@@ -59,10 +59,9 @@ const BattleFigures = (() => {
           ellipsoid([heavy ? 0.065 : 0.05, 0.043, 0.069], bodyColor, [side * 0.12, 0.635, 0]);
         });
         for (let row = 0; row < (heavy ? 6 : 4); row++) {
-          for (let col = 0; col < 5; col++) {
-            box([0.033, 0.027, 0.009], row % 2 ? bodyColor : heavy || mounted ? edge : wood,
-              [(col - 2) * 0.036, 0.63 - row * 0.034, 0.065]);
-          }
+          // 甲片以整排橫條表現：遠近觀感相同，三角形數為逐片的 1/5
+          box([0.177, 0.027, 0.009], row % 2 ? bodyColor : heavy || mounted ? edge : wood,
+            [0, 0.63 - row * 0.034, 0.065]);
         }
         for (let panel = -1; panel <= 1; panel++) {
           box([0.065, 0.135, 0.027], heavy ? steel : cloth, [panel * 0.066, 0.34, 0.058], [-0.12, 0, panel * -0.08]);
@@ -100,7 +99,7 @@ const BattleFigures = (() => {
           ellipsoid([0.042, 0.042, 0.028], gold, [-0.02, -0.15, 0.156]);
         }
       } else if (left && cat === 'air_defense') {
-        add(new THREE.TorusGeometry(0.21, 0.009, 4, 16, Math.PI), wood,
+        add(new THREE.TorusGeometry(0.21, 0.009, 3, 9, Math.PI), wood,
           [0, -0.17, 0.14], [0.8, 1.4, 1], [0, 0, -Math.PI / 2]);
         box([0.003, 0.55, 0.003], 0xd6cbb0, [0, -0.17, 0.14]);
       } else if (!left && (heavy || mounted)) {
@@ -193,12 +192,18 @@ const BattleFigures = (() => {
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.userData.part = part;
       mesh.userData.pivot = new THREE.Vector3(...mounts[part]);
+      mesh.userData.stance = new Float32Array(count * 6); // x, y, z, 縮放, cos(站姿轉角), sin(站姿轉角)
+      mesh.userData.pose = new Float32Array(count * 3);
+      mesh.userData.poseOffset = new Float32Array(count * 3);
+      mesh.userData.settled = new Uint8Array(count);
       mesh.userData.standingMatrices = placements.map(({ x, z, scale }, i) => {
         transform.position.set(x + mounts[part][0] * scale, mounts[part][1] * scale, z + mounts[part][2] * scale);
         transform.rotation.set(0, ((i % 5) - 2) * 0.045, 0);
         transform.scale.setScalar(scale);
         transform.updateMatrix();
         mesh.setMatrixAt(i, transform.matrix);
+        mesh.userData.stance.set([transform.position.x, transform.position.y, transform.position.z, scale,
+          Math.cos(transform.rotation.y), Math.sin(transform.rotation.y)], i * 6);
         const tint = new THREE.Color(sidePalette[i % sidePalette.length]).convertSRGBToLinear();
         mesh.setColorAt(i, tint);
         return transform.matrix.clone();
@@ -267,6 +272,12 @@ const BattleFigures = (() => {
 
   function groundOffsets(ranks, token, terrainHeight) {
     const yaw = token.formationRig.rotation.y;
+    const { x: tokenX, y: tokenY, z: tokenZ } = token.mesh.position;
+    const last = ranks.userData.groundKey;
+    if (last && ranks.userData.groundOffsets && last.terrainHeight === terrainHeight && last.losses === ranks.userData.losses
+      && Math.abs(last.x - tokenX) < 0.002 && Math.abs(last.y - tokenY) < 0.002 && Math.abs(last.z - tokenZ) < 0.002
+      && Math.abs(last.yaw - yaw) < 0.002 && Math.abs(last.advance - ranks.userData.advance) < 0.002) return ranks.userData.groundOffsets;
+    ranks.userData.groundKey = { terrainHeight, losses: ranks.userData.losses, x: tokenX, y: tokenY, z: tokenZ, yaw, advance: ranks.userData.advance };
     return ranks.userData.placements.map(({ x, z }, i) => {
       z += ranks.userData.casualtyAt[i] === null ? ranks.userData.advance : ranks.userData.casualtyAdvance[i];
       return terrainHeight(token.mesh.position.x + x * Math.cos(yaw) + z * Math.sin(yaw),
@@ -290,9 +301,14 @@ const BattleFigures = (() => {
     });
   }
 
+  // 動作狀態切換時的慣性過渡：保留切換瞬間的姿勢差，約 0.2 秒內平滑歸零，避免瞬間跳姿
+  const POSE_SETTLE_RATE = 13;
+
   function animate(ranks, token, now, moving, fighting, terrainHeight, attackPhaseOffset = 0) {
-    if (now - ranks.userData.animationAt < (token.lowPower ? 55 : 24)) return;
-    const dt = Math.min(0.1, (now - ranks.userData.animationAt) / 1000);
+    // 每個畫面都更新；僅在引擎要求省電（token.animationGapMs）或高更新率螢幕上略過過密的更新
+    if (now - ranks.userData.animationAt < (token.animationGapMs || 7)) return;
+    const elapsedMs = now - ranks.userData.animationAt;
+    const dt = Math.min(0.1, elapsedMs / 1000);
     ranks.userData.animationAt = now;
     const mounted = token.cat === 'air';
     const isBackline = ['air_defense', 'support'].includes(token.cat);
@@ -307,18 +323,31 @@ const BattleFigures = (() => {
         ranks.userData.casualtyAdvance[i] = ranks.userData.advance;
       }
     }
-    const survivorFront = Math.max(...ranks.userData.placements.slice(losses).map(placement => placement.z));
+    if (ranks.userData.survivorFrontLosses !== losses) {
+      ranks.userData.survivorFrontLosses = losses;
+      ranks.userData.survivorFront = Math.max(...ranks.userData.placements.slice(losses).map(placement => placement.z));
+    }
+    const survivorFront = ranks.userData.survivorFront;
     const targetAdvance = Math.max(0, ranks.userData.frontZ - survivorFront);
     const nextAdvance = Math.min(targetAdvance, ranks.userData.advance + dt * 1.45);
     moving = moving || nextAdvance - ranks.userData.advance > 0.001;
     ranks.userData.advance = nextAdvance;
     const heights = groundOffsets(ranks, token, terrainHeight);
+    const groundMoved = ranks.userData.groundOffsets !== heights;
     ranks.userData.groundOffsets = heights;
+    const poseKey = (moving ? 1 : 0) | (fighting ? 2 : 0) | (attack ? 4 : 0) | (celebrating ? 8 : 0);
+    const poseChanged = ranks.userData.poseKey !== undefined && ranks.userData.poseKey !== poseKey;
+    ranks.userData.poseKey = poseKey;
+    const settle = Math.exp(-elapsedMs / 1000 * POSE_SETTLE_RATE);
     ranks.children.forEach(mesh => {
       const part = mesh.userData.part;
-      mesh.userData.standingMatrices.forEach((base, i) => {
+      const { standingMatrices, stance, pose, poseOffset, settled } = mesh.userData;
+      const out = mesh.instanceMatrix.array;
+      standingMatrices.forEach((base, i) => {
         const casualtyAt = ranks.userData.casualtyAt[i];
         if (casualtyAt !== null) {
+          if (settled[i] && !groundMoved) return;
+          settled[i] = now - casualtyAt >= 420 ? 1 : 0;
           fallenMatrix(base, Math.min(1, (now - casualtyAt) / 420), i, heights[i], matrix,
             ranks.userData.casualtyAdvance[i]);
           mesh.setMatrixAt(i, matrix);
@@ -367,18 +396,21 @@ const BattleFigures = (() => {
           }
           else if (part.endsWith('Arm')) {
             angle = gait * (part === 'leftArm' ? -0.36 : 0.36);
-            const striking = fighting && Math.sin(now * 0.0085 + attackPhaseOffset + (i % 7) * 0.85) > -0.25;
+            const strikeBlend = fighting
+              ? Math.max(0, Math.min(1, (Math.sin(now * 0.0085 + attackPhaseOffset + (i % 7) * 0.85) + 0.45) * 2.5)) : 0;
+            const striking = strikeBlend > 0;
             if (part === 'rightArm') {
               if (attack) {
                 angle -= 1.05 + Math.sin(now * 0.016 + i * 1.35 + attackPhaseOffset) * 0.72;
               } else if (striking && token.cat !== 'support') {
-                angle -= 0.74 + strikeWave * 0.62;
+                angle -= (0.74 + strikeWave * 0.62) * strikeBlend;
               }
             } else if (part === 'leftArm' && fighting && !isBackline) {
               angle -= 0.30 + Math.cos(now * 0.009 + i * 0.95 + attackPhaseOffset) * 0.32;
             }
             if (token.cat === 'air_defense' && (attack || striking)) {
-              angle = part === 'leftArm' ? -0.95 : (-1.12 + Math.sin(now * 0.006 + i) * 0.28);
+              const aim = attack ? 1 : strikeBlend;
+              angle += ((part === 'leftArm' ? -0.95 : (-1.12 + Math.sin(now * 0.006 + i) * 0.28)) - angle) * aim;
             }
             if (token.cat === 'support' && fighting) {
               const castBeat = Math.max(0, Math.sin(now * 0.0055 + i * 0.8 + attackPhaseOffset));
@@ -387,25 +419,35 @@ const BattleFigures = (() => {
             }
           }
         }
-        base.decompose(position, rotation, scale);
-        position.y += heights[i] + cheerHop;
-        position.z += ranks.userData.advance + lungeZ;
+        let bob = heights[i] + cheerHop;
         if (!celebrating && mounted && (moving || fighting)) {
-          position.y += Math.abs(Math.sin(phase * 1.8)) * (attack ? 0.055 : 0.025);
+          bob += Math.abs(Math.sin(phase * 1.8)) * (attack ? 0.055 : 0.025);
         }
         if (!celebrating && part === 'body' && fighting) {
           const sway = token.cat === 'support' ? 0.09 : isBackline ? 0.05 : 0.12;
           angle = Math.sin(now * 0.007 + i * 1.45 + attackPhaseOffset) * sway;
           torsoYaw = (token.individualYawOffset || 0) + (!isBackline ? Math.cos(now * 0.011 + i * 1.25 + attackPhaseOffset) * 0.22 : 0);
         }
-        animationRotation.setFromAxisAngle(axis, angle);
-        rotation.multiply(animationRotation);
-        if (torsoYaw !== 0) {
-          twistRotation.setFromAxisAngle(upAxis, torsoYaw);
-          rotation.multiply(twistRotation);
+        // 慣性過渡：[擺臂角, 腰身轉角, 前刺位移]
+        const k = i * 3;
+        if (poseChanged) {
+          poseOffset[k] = pose[k] - angle;
+          poseOffset[k + 1] = pose[k + 1] - torsoYaw;
+          poseOffset[k + 2] = pose[k + 2] - lungeZ;
         }
-        matrix.compose(position, rotation, scale);
-        mesh.setMatrixAt(i, matrix);
+        angle += (poseOffset[k] *= settle);
+        torsoYaw += (poseOffset[k + 1] *= settle);
+        lungeZ += (poseOffset[k + 2] *= settle);
+        pose[k] = angle; pose[k + 1] = torsoYaw; pose[k + 2] = lungeZ;
+
+        // 直接寫入實例矩陣：T · Ry(站姿) · Rx(擺動) · Ry(腰身) · S，省去逐兵四元數分解
+        const b = i * 6, o = i * 16, s = stance[b + 3], ca = stance[b + 4], sa = stance[b + 5];
+        const cb = Math.cos(angle), sb = Math.sin(angle);
+        const cc = Math.cos(torsoYaw), sc = Math.sin(torsoYaw);
+        out[o] = (ca * cc - sa * cb * sc) * s; out[o + 1] = sb * sc * s; out[o + 2] = (-sa * cc - ca * cb * sc) * s; out[o + 3] = 0;
+        out[o + 4] = sa * sb * s; out[o + 5] = cb * s; out[o + 6] = ca * sb * s; out[o + 7] = 0;
+        out[o + 8] = (ca * sc + sa * cb * cc) * s; out[o + 9] = -sb * cc * s; out[o + 10] = (-sa * sc + ca * cb * cc) * s; out[o + 11] = 0;
+        out[o + 12] = stance[b]; out[o + 13] = stance[b + 1] + bob; out[o + 14] = stance[b + 2] + ranks.userData.advance + lungeZ; out[o + 15] = 1;
       });
       mesh.instanceMatrix.needsUpdate = true;
     });
@@ -457,6 +499,50 @@ const BattleFigures = (() => {
     out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     out.computeBoundingSphere();
     return out;
+  }
+
+  // 每個（可動）群組只留一個網格：各材質顏色烘進頂點色，大幅減少繪製呼叫
+  function mergeStaticParts(root, look = {}) {
+    const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.40, metalness: 0.48, ...look });
+    const oldMaterials = new Set();
+    const groups = [];
+    root.traverse(obj => { if (!obj.isMesh) groups.push(obj); });
+    groups.forEach(group => {
+      const meshes = group.children.filter(child => child.isMesh && child.material.isMeshStandardMaterial);
+      if (!meshes.length) return;
+      const pieces = meshes.map(mesh => {
+        mesh.updateMatrix();
+        const geometry = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+        geometry.applyMatrix4(mesh.matrix);
+        const color = mesh.material.color.clone().add(mesh.material.emissive.clone().multiplyScalar(mesh.material.emissiveIntensity));
+        oldMaterials.add(mesh.material);
+        mesh.geometry.dispose();
+        return { geometry, color };
+      });
+      const total = pieces.reduce((sum, piece) => sum + piece.geometry.attributes.position.count, 0);
+      const merged = new THREE.BufferGeometry();
+      const positions = new Float32Array(total * 3), normals = new Float32Array(total * 3), colors = new Float32Array(total * 3);
+      let offset = 0;
+      pieces.forEach(({ geometry, color }) => {
+        positions.set(geometry.attributes.position.array, offset);
+        normals.set(geometry.attributes.normal.array, offset);
+        for (let i = 0; i < geometry.attributes.position.count; i++) {
+          colors.set([color.r, color.g, color.b], offset + i * 3);
+        }
+        offset += geometry.attributes.position.array.length;
+        geometry.dispose();
+      });
+      merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      const mesh = new THREE.Mesh(merged, material);
+      mesh.castShadow = meshes.some(item => item.castShadow);
+      mesh.receiveShadow = meshes.some(item => item.receiveShadow);
+      meshes.forEach(item => group.remove(item));
+      group.add(mesh);
+    });
+    oldMaterials.forEach(item => item.dispose());
+    return root;
   }
 
   function createCommanderHero(token) {
@@ -646,11 +732,40 @@ const BattleFigures = (() => {
       root.add(horseGrp);
     }
 
+    mergeStaticParts(root, { side: THREE.DoubleSide });
     root.userData.parts = { bodyGrp, rightArm, leftArm, capePivot, horseGrp, horseLegs, horseHeadPivot, horseTailPivot, weaponTrail };
     return root;
   }
 
+  // 主將動作切換（待機→突擊→無雙→歡呼）套用與士兵相同的慣性過渡
   function animateCommander(hero, token, now, moving, fighting, advanceZ, terrainHeight) {
+    if (!hero || !hero.userData.parts) return;
+    poseCommander(hero, token, now, moving, fighting, advanceZ, terrainHeight);
+    const { bodyGrp, rightArm, leftArm, capePivot, horseGrp, horseLegs, horseHeadPivot, horseTailPivot } = hero.userData.parts;
+    const channels = hero.userData.channels || (hero.userData.channels = [
+      [hero.position, 'y'], [hero.position, 'z'], [bodyGrp.rotation, 'x'], [bodyGrp.rotation, 'y', true],
+      ...[rightArm, leftArm, capePivot, horseGrp, horseHeadPivot, horseTailPivot, ...Object.values(horseLegs || {})]
+        .filter(Boolean).map(node => [node.rotation, 'x'])
+    ].map(([target, key, isTurn]) => ({ target, key, isTurn, shown: target[key], offset: 0 })));
+    const state = (moving ? 1 : 0) | (fighting ? 2 : 0) | (token.attackUntil > now ? 4 : 0)
+      | (token.musouActionUntil && now < token.musouActionUntil ? 8 : 0) | (token.celebrateUntil && now < token.celebrateUntil ? 16 : 0);
+    const changed = hero.userData.poseState !== undefined && hero.userData.poseState !== state;
+    hero.userData.poseState = state;
+    const settle = Math.exp(-Math.max(0, now - (hero.userData.posedAt || 0)) / 1000 * POSE_SETTLE_RATE);
+    hero.userData.posedAt = now;
+    for (const channel of channels) {
+      const goal = channel.target[channel.key];
+      if (changed) {
+        let gap = channel.shown - goal;
+        if (channel.isTurn) gap -= Math.round(gap / (Math.PI * 2)) * Math.PI * 2; // 迴旋斬結束不倒轉整圈
+        channel.offset = gap;
+      }
+      channel.offset *= settle;
+      channel.shown = channel.target[channel.key] = goal + channel.offset;
+    }
+  }
+
+  function poseCommander(hero, token, now, moving, fighting, advanceZ, terrainHeight) {
     if (!hero || !hero.userData.parts) return;
     const { bodyGrp, rightArm, leftArm, capePivot, horseGrp, horseLegs, horseHeadPivot, horseTailPivot, weaponTrail } = hero.userData.parts;
     const yaw = token.formationRig.rotation.y;
@@ -790,5 +905,5 @@ const BattleFigures = (() => {
     hero.position.y = (hero.userData.parts?.horseGrp ? 0.16 : 0.08) * progress;
   }
 
-  return { createRanks, createReserveRanks, animate, fall, createCommanderHero, animateCommander, fallCommander };
+  return { createRanks, createReserveRanks, animate, fall, createCommanderHero, animateCommander, fallCommander, mergeStaticParts };
 })();

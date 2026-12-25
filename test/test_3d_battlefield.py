@@ -247,6 +247,9 @@ try:
         # 測試切換 3D/2D 按鈕
         try:
             page.locator('#btnToggle3DView').click()
+            assert page.locator('#battle3DWrapper').is_visible(), 'Battle view must stay fixed during a match'
+            page.locator('#btnToggle3DView').click()
+            page.evaluate("() => window.__db15.applyBattleView('2d')")
         except PlaywrightTimeoutError:
             print("[TOGGLE TIMEOUT]", page.evaluate("""() => ({
                 button: document.querySelector('#btnToggle3DView').getBoundingClientRect().toJSON(),
@@ -286,13 +289,11 @@ try:
             f"2D 三欄尺寸過小或遭壓縮: {unified_2d}"
         assert not unified_2d['overflow'], f"2D 三欄同屏造成水平捲動溢出: {unified_2d}"
 
-        assert page.locator('#btnToggle3DView').is_visible(), '2D mode hid the only way back to 3D'
-        assert page.locator('#btnToggle3DView').get_attribute('aria-expanded') == 'false'
-        page.locator('#btnToggle3DView').click()
+        assert page.locator('#btnToggle3DView').is_visible(), '2D mode hid the view preference button'
+        page.evaluate("() => window.__db15.applyBattleView('3d')")
         is_visible_again = page.locator('#battle3DWrapper').is_visible()
         print(f"[TEST 6] 切換 3D 重新顯現: {is_visible_again}")
         assert is_visible_again, "再次點擊後 3D 沙盤未重新顯現！"
-        assert page.locator('#btnToggle3DView').get_attribute('aria-expanded') == 'true'
 
         # 點擊跳過秒速完成結算
         page.evaluate("() => document.querySelector('#btnSkip').click()")
@@ -368,9 +369,10 @@ try:
                 await chargeOriginal(duration, allOut);
                 window.visualCharge = { before, after: Battle3DEngine.getDebugState().battalions };
             };
-            const loadOriginal = Battle3DEngine.loadBattle;
-            Battle3DEngine.loadBattle = result => {
-                  loadOriginal(result);
+            // 開場特效預熱期間戰鬥時鐘是停住的，從預熱結束才開始計時
+            const prewarmOriginal = Battle3DEngine.prewarmEffects;
+            Battle3DEngine.prewarmEffects = async (...args) => {
+                  await prewarmOriginal(...args);
                   const initial = Battle3DEngine.getDebugState().battalions;
                   window.visualOpeningAdvance = new Promise(resolve => setTimeout(() => {
                       const after = Battle3DEngine.getDebugState().battalions;
@@ -443,9 +445,9 @@ try:
                 assert (unit['x'] > 0 if unit['side'] == 'A' else unit['x'] < 0), f"Battalion never crossed the battle line: {unit}"
         assert natural.locator("#rReview").is_visible(), "Natural battle result was not shown"
         natural.locator("#rReview").click()
-        natural.locator("#btnToggle3DView").click()
+        natural.evaluate("() => window.__db15.applyBattleView('2d')")
         assert natural.locator("#battle3DWrapper").is_hidden()
-        natural.locator("#btnToggle3DView").click()
+        natural.evaluate("() => window.__db15.applyBattleView('3d')")
         assert natural.locator("#battle3DWrapper").is_visible(), "Review could not return to 3D"
         formation_checks = natural.evaluate("""async () => {
             const deck = ['LUBU', 'XUCHU', 'HUANGZHONG', 'YUEJIN', 'LIUBOWEN'];
@@ -660,10 +662,10 @@ try:
         assert mobile_state['lowPowerDevice'], f"手機未使用低功耗渲染：{mobile_state}"
         assert mobile_state['pixelRatio'] <= 1.15, f"手機 DPR 未受限：{mobile_state}"
         mobile.locator('#btnCloseBattleIntel').click()
-        mobile.locator("#btnToggle3DView").click()
+        mobile.evaluate("() => window.__db15.applyBattleView('2d')")
         assert mobile.locator("#battle3DWrapper").is_hidden()
-        assert mobile.locator("#btnToggle3DView").is_visible(), "Mobile 2D mode hid the view toggle"
-        mobile.locator("#btnToggle3DView").click()
+        assert mobile.locator("#btnToggle3DView").is_visible(), "Mobile 2D mode hid the view preference button"
+        mobile.evaluate("() => window.__db15.applyBattleView('3d')")
         assert mobile.locator("#battle3DWrapper").is_visible(), "Mobile could not return to 3D"
         assert len(mobile_errors) == 0, f"手機戰場瀏覽器錯誤：{mobile_errors}"
         print("[TEST 8] 手機低功耗渲染、DPR 與實例化兵群通過！")

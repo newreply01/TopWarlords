@@ -25845,6 +25845,58 @@ select:focus-visible,
   height: 100%;
 }
 
+/* 首場開戰的列陣過場：只用 transform／opacity，主執行緒忙於建立場景時動畫仍會走 */
+.battle-muster {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 18px;
+  background: radial-gradient(ellipse at center, #3a2415 0%, #140c07 72%);
+  color: #f5d9a0;
+}
+
+.battle-muster[hidden] {
+  display: none;
+}
+
+.battle-muster b {
+  font-size: clamp(22px, 4vw, 38px);
+  letter-spacing: 0.12em;
+  text-shadow: 0 2px 18px rgba(245, 158, 11, 0.55);
+  animation: battleMusterPulse 1.1s ease-in-out infinite alternate;
+}
+
+.battle-muster i {
+  width: min(240px, 50vw);
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, #f59e0b, transparent);
+  animation: battleMusterSweep 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes battleMusterPulse {
+  from { opacity: 0.55; transform: scale(0.98); }
+  to { opacity: 1; transform: scale(1.03); }
+}
+
+@keyframes battleMusterSweep {
+  from { transform: scaleX(0.25); }
+  to { transform: scaleX(1); }
+}
+
+/* 戰場暗角：四周壓暗、中央保持明亮，視線集中在交戰處（純 CSS，不增加 3D 運算） */
+.battle-3d-canvas-container::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(ellipse 78% 74% at 50% 48%, transparent 52%, rgba(20, 10, 4, 0.5) 100%);
+}
+
 .battle-3d-overlay-hud {
   position: absolute;
   top: 10px;

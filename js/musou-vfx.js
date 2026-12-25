@@ -4,7 +4,8 @@
    Level 2 特效底層：選擇性 Bloom + GPU 粒子 + 共用元件 + 畫質分級
    ===================================================== */
 (function () {
-  const QUALITY_KEY = 'wl15_vfx_quality'; // 'high' | 'medium' | 'low'
+  // v2：舊鍵會被「自動降級」永久改低，改用新鍵讓受影響的玩家恢復正常畫質
+  const QUALITY_KEY = 'wl15_vfx_quality_v2'; // 'high' | 'medium' | 'low'
   const VALID_QUALITIES = ['high', 'medium', 'low'];
   const QUALITY_LABELS = { high: '特效：高', medium: '特效：中', low: '特效：低' };
 
@@ -20,10 +21,10 @@
   let finalComposer = null;
   let bloomPass = null;
   let mixPass = null;
+  const BLOOM_SCALE = 0.5;    // 泛光本來就是模糊影像，半解析度即可
+  let composerPinned = false; // 本場以後製管線開打後就不再切換，避免輸出色彩格式改變使全場著色器重編
   let gpuBursts = [];
   let activeMeshes = [];
-  let fpsAccumTime = 0;
-  let fpsAccumFrames = 0;
   let autoDowngraded = false;
   let vfxEpoch = 0;
   const scheduledTimers = new Set();
@@ -117,7 +118,8 @@
       new THREE.ShaderMaterial({
         uniforms: {
           baseTexture: { value: null },
-          bloomTexture: { value: bloomComposer.renderTarget2.texture }
+          bloomTexture: { value: bloomComposer.renderTarget2.texture },
+          bloomStrength: { value: 1 }
         },
         vertexShader: [
           'varying vec2 vUv;',
@@ -129,11 +131,12 @@
         fragmentShader: [
           'uniform sampler2D baseTexture;',
           'uniform sampler2D bloomTexture;',
+          'uniform float bloomStrength;',
           'varying vec2 vUv;',
           'void main() {',
           '  vec4 base = texture2D(baseTexture, vUv);',
           '  vec4 bloom = texture2D(bloomTexture, vUv);',
-          '  gl_FragColor = vec4(base.rgb + bloom.rgb, base.a);',
+          '  gl_FragColor = vec4(base.rgb + bloom.rgb * bloomStrength, base.a);',
           '}'
         ].join('\n'),
         defines: {}
@@ -143,22 +146,40 @@
     mixPass.needsSwap = true;
 
     finalComposer = new THREE.EffectComposer(renderer);
+    // 緩衝區必須與畫布同樣以 sRGB 輸出，否則整個戰場會被壓暗、士兵糊成一片黑
+    finalComposer.renderTarget1.texture.encoding = renderer.outputEncoding;
+    finalComposer.renderTarget2.texture.encoding = renderer.outputEncoding;
     finalComposer.addPass(new THREE.RenderPass(scene, camera));
     finalComposer.addPass(mixPass);
+    resizeBloom(w, h);
     return true;
   }
 
   function resizeBloom(width, height) {
     const w = Math.max(1, width);
     const h = Math.max(1, height);
-    if (bloomComposer) bloomComposer.setSize(w, h);
+    if (bloomComposer) bloomComposer.setSize(w * BLOOM_SCALE, h * BLOOM_SCALE);
     if (finalComposer) finalComposer.setSize(w, h);
-    if (bloomPass) bloomPass.setSize(w, h);
+  }
+
+  function setPixelRatio(ratio) {
+    bloomComposer?.setPixelRatio(ratio);
+    finalComposer?.setPixelRatio(ratio);
   }
 
   function renderFrame(renderer, scene, camera) {
     if (!renderer || !scene || !camera) return;
-    if (getQuality() === 'high' && bloomComposer && finalComposer && bloomPass) {
+    const wantsBloom = getQuality() === 'high';
+    if (wantsBloom) composerPinned = true;
+    if (composerPinned && bloomComposer && finalComposer && bloomPass) {
+      if (!wantsBloom) {
+        // 降畫質：只停掉泛光運算，保留同一輸出管線
+        if (mixPass.uniforms.bloomStrength.value !== 0) mixPass.uniforms.bloomStrength.value = 0;
+        camera.layers.enableAll();
+        finalComposer.render();
+        return;
+      }
+      mixPass.uniforms.bloomStrength.value = 1;
       const isLight = document.documentElement.getAttribute('data-theme') === 'light';
       bloomPass.strength = isLight ? 0.24 : 0.38;
 
@@ -181,28 +202,15 @@
     renderer.render(scene, camera);
   }
 
-  function recordFrameDt(dtSec, isBattleRunning) {
-    if (!isBattleRunning || autoDowngraded) return;
-    if (dtSec <= 0 || dtSec > 0.25) return;
-    fpsAccumTime += dtSec;
-    fpsAccumFrames++;
-    if (fpsAccumTime >= 2.0) {
-      const avgFps = fpsAccumFrames / fpsAccumTime;
-      fpsAccumTime = 0;
-      fpsAccumFrames = 0;
-      if (avgFps < 40) {
-        const cur = getQuality();
-        if (cur === 'high') {
-          setQuality('medium');
-          autoDowngraded = true;
-          window.toast?.('⚡ 偵測到幀率偏低，已自動調整特效畫質為「中」');
-        } else if (cur === 'medium') {
-          setQuality('low');
-          autoDowngraded = true;
-          window.toast?.('⚡ 偵測到幀率偏低，已自動調整特效畫質為「低」');
-        }
-      }
-    }
+  // 由引擎的節奏監控呼叫：降一級並回報是否真的有變動（只影響本次開啟，不覆寫玩家設定）
+  function autoDowngrade() {
+    const next = { high: 'medium', medium: 'low' }[getQuality()];
+    if (!next || autoDowngraded) return false;
+    autoDowngraded = true;
+    quality = next;
+    syncQualityButton();
+    window.toast?.(`⚡ 已自動調整特效畫質為「${next === 'medium' ? '中' : '低'}」以維持流暢`);
+    return true;
   }
 
   /* ----------------------------------------------------
@@ -480,7 +488,8 @@
     initBloom,
     resizeBloom,
     renderFrame,
-    recordFrameDt,
+    autoDowngrade,
+    setPixelRatio,
     getQuality,
     setQuality,
     cycleQuality,

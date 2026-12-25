@@ -5,13 +5,13 @@
 'use strict';
 
 const Battle3DEngine = (function () {
-  const ASSET_VER = '7.16.0';
+  const ASSET_VER = '7.17.0';
   const PORTRAIT_DIR = 'assets/warlords/';
   // 程序化貼圖、配色與靜態幾何合併：獨立於引擎狀態，見 js/battle-3d-textures.js
   const {
     VFX_PALETTES, createSkyBackdropTexture, createRiverTexture, createTerrainTexture, mergeStaticGeos,
     createCampPennantTexture, getBannerTexture, roundRectPath, getSkillVfxTexture, getBaguaTexture,
-    getScarTexture, ensureDustTexture
+    getScarTexture, ensureDustTexture, ensureSparkTexture
   } = Battle3DTextures;
 
   // GLTF 模型預載、正規化與實例化：見 js/battle-3d-models.js（快取與載入狀態由該模組持有）
@@ -28,7 +28,8 @@ const Battle3DEngine = (function () {
 
   let isEnabled = true;
   let contextLost = false;          // WebGL 情境遺失（行動裝置切換 App / GPU 記憶體不足）
-  let perfAccumTime = 0, perfAccumFrames = 0, rendererDowngraded = false; // 渲染解析度自動降級（特效已降級後仍嚴重掉幀時）
+  let rendererDowngraded = false;   // 渲染解析度是否已自動調降
+  let shadowFrameParity = false;
   let container = null;
   let scene = null;
   let camera = null;
@@ -65,7 +66,10 @@ const Battle3DEngine = (function () {
   let campBrazierFlamesRef = null;
   const _campAnimObj = new THREE.Object3D();
   let lastMarchSoundAt = 0;
-  let lastMeleeSoundAt = 0;
+  let stageWidth = 960, stageHeight = 340;
+  let lastLabelFrameAt = 0, lastLabelSolveAt = 0;
+  let nextMeleeSoundAt = 0;
+  let nextBattleDustAt = 0;
   let audioPaused = false;
   let combatPausedAt = null;
   let combatPausedDuration = 0;
@@ -75,7 +79,7 @@ const Battle3DEngine = (function () {
   function setAudioPaused(paused) {
     const next = Boolean(paused);
     if (next === audioPaused) return;
-    if (next) combatPausedAt = performance.now();
+    if (next) combatPausedAt = combatPausedAt ?? performance.now();
     else {
       combatPausedDuration += performance.now() - combatPausedAt;
       combatPausedAt = null;
@@ -207,8 +211,13 @@ const Battle3DEngine = (function () {
     container = containerEl;
     const width = container.clientWidth || 960;
     const height = container.clientHeight || 340;
-    isLowPowerDevice = width < 720 || (navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4);
+    // 手機橫放時畫布寬度會超過 720，另以「觸控＋短邊」判定，避免手機跑桌機等級的陰影與泛光
+    const isPhone = Boolean(window.matchMedia?.('(pointer: coarse)').matches)
+      && Math.min(window.screen?.width || width, window.screen?.height || height) < 600;
+    isLowPowerDevice = width < 720 || isPhone || (navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4);
 
+    stageWidth = width;
+    stageHeight = height;
     scene = new THREE.Scene();
     scene.background = createSkyBackdropTexture('plain');
     scene.fog = new THREE.FogExp2(0x4a3d31, 0.0135);
@@ -227,6 +236,8 @@ const Battle3DEngine = (function () {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isLowPowerDevice ? 1 : 1.25));
     renderer.shadowMap.enabled = !isLowPowerDevice;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false; // 由 renderFrame 隔幀更新：日照固定，士兵影子 30fps 肉眼無差
+    renderer.shadowMap.needsUpdate = true;
     if (THREE.ACESFilmicToneMapping !== undefined) {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.05;
@@ -586,14 +597,23 @@ const Battle3DEngine = (function () {
       [-23, -10], [-18, -14], [-12, 14], [-5, -15], [5, 15],
       [12, -14], [18, 12], [23, 9], [-25, 4], [25, -5]
     ];
+    // 風化岩塊：以固定雜訊推拉頂點，避免看起來像白色積木
+    const rockGeometry = new THREE.IcosahedronGeometry(1, 2);
+    const rockVertices = rockGeometry.attributes.position;
+    for (let i = 0; i < rockVertices.count; i++) {
+      const x = rockVertices.getX(i), y = rockVertices.getY(i), z = rockVertices.getZ(i);
+      const push = 0.86 + 0.13 * Math.sin(x * 3.1 + y * 5.3) + 0.1 * Math.sin(z * 6.7 - y * 2.9) + 0.05 * Math.sin(x * 13 + z * 11);
+      rockVertices.setXYZ(i, x * push, y * push * (y > 0 ? 0.85 : 1), z * push);
+    }
+    rockGeometry.computeVertexNormals();
     const rocks = new THREE.InstancedMesh(
-      new THREE.DodecahedronGeometry(1, 0),
-      new THREE.MeshStandardMaterial({ color: 0x77766f, roughness: 0.96 }),
+      rockGeometry,
+      new THREE.MeshStandardMaterial({ color: 0x4d463c, roughness: 1, flatShading: true }),
       rockPositions.length
     );
     rockPositions.forEach(([x, z], index) => {
       const size = 0.8 + (index % 3) * 0.35;
-      instanceTransform.position.set(x, size * 0.48, z);
+      instanceTransform.position.set(x, size * 0.3, z);
       instanceTransform.scale.set(size * 1.25, size, size * 0.9);
       instanceTransform.rotation.set(index * 0.13, index * 0.41, index * 0.08);
       instanceTransform.updateMatrix();
@@ -949,7 +969,7 @@ const Battle3DEngine = (function () {
     const tipMesh = new THREE.Mesh(mergeStaticGeos(tipEntries), tipMat);
     const ropeMesh = new THREE.Mesh(mergeStaticGeos(ropeEntries), ropeMat);
     abatis.add(woodMesh, tipMesh, ropeMesh);
-    return abatis;
+    return BattleFigures.mergeStaticParts(abatis, { roughness: 0.84, metalness: 0.10 });
   }
 
   /**
@@ -1001,7 +1021,7 @@ const Battle3DEngine = (function () {
       grp.add(goldRing);
     });
 
-    return grp;
+    return BattleFigures.mergeStaticParts(grp, { roughness: 0.48, metalness: 0.30 });
   }
 
   function populateBattlefieldProps() {
@@ -1117,15 +1137,16 @@ const Battle3DEngine = (function () {
       // 暴雨雨絲粒子
       const rainCount = 520;
       const geo = new THREE.BufferGeometry();
-      const arr = new Float32Array(rainCount * 3);
+      const arr = new Float32Array(rainCount * 6); // 每滴兩個端點，畫成斜落的雨絲
       for (let i = 0; i < rainCount; i++) {
-        arr[i * 3] = (Math.random() - 0.5) * 34;
-        arr[i * 3 + 1] = Math.random() * 14;
-        arr[i * 3 + 2] = (Math.random() - 0.5) * 20;
+        const x = (Math.random() - 0.5) * 34, y = Math.random() * 14, z = (Math.random() - 0.5) * 20;
+        const length = 0.34 + Math.random() * 0.4;
+        arr.set([x, y, z, x - length * 0.15, y + length, z], i * 6);
       }
       geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-      const mat = new THREE.PointsMaterial({ color: 0xa5c8f8, size: 0.16, transparent: true, opacity: 0.62 });
-      weatherParticles = new THREE.Points(geo, mat);
+      const mat = new THREE.LineBasicMaterial({ color: 0xb4cdec, transparent: true, opacity: 0.42, depthWrite: false });
+      weatherParticles = new THREE.LineSegments(geo, mat);
+      weatherParticles.frustumCulled = false;
       scene.add(weatherParticles);
     } else if (currentWeatherKey === 'em') {
       scene.fog = new THREE.FogExp2(0x8c9598, 0.068);
@@ -1466,7 +1487,7 @@ const Battle3DEngine = (function () {
     const canvas = document.createElement('canvas');
     canvas.width = 512;
     canvas.height = 176;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     let portraitImg = null;
 
     function redraw(hpVal) {
@@ -1653,41 +1674,59 @@ const Battle3DEngine = (function () {
     return { sprite, tex, redraw };
   }
 
-  function spawnFloatingDamagePopup(worldPos, text, colorHex = '#ef4444', isBig = false) {
-    const c = document.createElement('canvas');
-    const fontSpec = `900 ${isBig ? 44 : 36}px "Noto Sans TC", sans-serif`;
-    const measureCtx = c.getContext('2d');
-    measureCtx.font = fontSpec;
-    const textW = Math.ceil(measureCtx.measureText(text).width);
-    c.width = Math.max(256, Math.min(480, textW + 40));
-    c.height = 84;
-    const ctx = c.getContext('2d');
-    ctx.font = fontSpec;
+  const POPUP_W = 480, POPUP_H = 84;
+  const popupPool = [];
+  function createPopupSlot() {
+    const canvas = document.createElement('canvas');
+    canvas.width = POPUP_W;
+    canvas.height = POPUP_H;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true }); // CPU 畫布：小圖頻繁重畫再上傳，比 GPU 畫布少一次同步等待
     ctx.textAlign = 'center';
     ctx.lineWidth = 8;
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
-    ctx.strokeText(text, c.width / 2, 56);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.minFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, fog: false });
+    return { ctx, tex, mat, sprite: new THREE.Sprite(mat) };
+  }
+
+  function recyclePopup(popup) {
+    if (scene) scene.remove(popup.sprite);
+    if (popupPool.length < 16) popupPool.push(popup.slot);
+    else { popup.tex.dispose(); popup.mat.dispose(); }
+  }
+
+  function spawnFloatingDamagePopup(worldPos, text, colorHex = '#ef4444', isBig = false) {
+    // 畫布、貼圖與 Sprite 由物件池重複使用，避免每次命中都重新配置與上傳新貼圖
+    const slot = popupPool.pop() || createPopupSlot();
+    const { ctx, tex, mat, sprite: sp } = slot;
+    ctx.clearRect(0, 0, POPUP_W, POPUP_H);
+    ctx.font = isBig ? '900 44px "Noto Sans TC", sans-serif' : '900 36px "Noto Sans TC", sans-serif';
+    const usedW = Math.max(256, Math.min(POPUP_W, Math.ceil(ctx.measureText(text).width) + 40));
+    ctx.shadowBlur = 0;
+    ctx.strokeText(text, POPUP_W / 2, 56);
     ctx.fillStyle = isBig ? '#fde68a' : colorHex;
     if (isBig) {
       ctx.shadowColor = colorHex;
       ctx.shadowBlur = 10;
     }
-    ctx.fillText(text, c.width / 2, 56);
-
-    const tex = new THREE.CanvasTexture(c);
-    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, fog: false });
-    const sp = new THREE.Sprite(mat);
+    ctx.fillText(text, POPUP_W / 2, 56);
+    tex.repeat.x = usedW / POPUP_W;
+    tex.offset.x = (1 - usedW / POPUP_W) / 2;
+    tex.needsUpdate = true;
+    mat.opacity = 1;
     const h = isBig ? 0.64 : 0.50;
-    const w = h * (c.width / c.height);
+    const w = h * (usedW / POPUP_H);
     const spawnPos = new THREE.Vector3(
       worldPos.x,
       worldPos.y + (isBig ? 2.25 : 2.02),
       worldPos.z + (Math.random() - 0.5) * 0.55
     );
     let chosenRect = null;
-    if (camera && container && container.clientWidth > 0 && container.clientHeight > 0) {
-      const cw = container.clientWidth;
-      const ch = container.clientHeight;
+    if (camera && container && stageWidth > 0 && stageHeight > 0) {
+      const cw = stageWidth;
+      const ch = stageHeight;
       const depth = spawnPos.clone().applyMatrix4(camera.matrixWorldInverse).z;
       const perPixel = Math.max(0.001, -2 * depth * Math.tan(camera.fov * Math.PI / 360) / ch);
       const popW = w / perPixel;
@@ -1741,7 +1780,7 @@ const Battle3DEngine = (function () {
     sp.renderOrder = 30;
     scene.add(sp);
 
-    floatingPopups.push({ sprite: sp, tex, mat, text, screenRect: chosenRect, startedAt: combatNow(), duration: isBig ? 980 : 850 });
+    floatingPopups.push({ sprite: sp, slot, tex, mat, text, screenRect: chosenRect, startedAt: combatNow(), duration: isBig ? 980 : 850 });
   }
 
   /* ----------------------------------------------------
@@ -1816,7 +1855,8 @@ const Battle3DEngine = (function () {
     meleeActive = false;
     battleMotionActive = true;
     lastMarchSoundAt = now;
-    lastMeleeSoundAt = now;
+    nextMeleeSoundAt = now + 900;
+    freezeStaticScenery();
     updateOccupationZones();
   }
 
@@ -1843,6 +1883,7 @@ const Battle3DEngine = (function () {
     const epoch = battleEpoch;
     const startedAt = combatNow();
     const chargeDuration = isEnabled ? Math.max(0, Number(duration) || 0) : 0;
+    if (chargeDuration && !audioPaused && !document.hidden) window.SoundEngine?.play?.('battle_cry');
     const moves = participants.map(token => {
       const start = token.mesh.position.clone();
       const slot = getArmySlot(token);
@@ -2250,9 +2291,9 @@ const Battle3DEngine = (function () {
     // 3. 依五大兵種執行全 3D 模型骨骼動畫與彈道特效
     const ranged = aToken && (['air_defense', 'support'].includes(aToken.cat) || aToken.formationRanged);
     if (aToken) {
-      const sound = ranged ? 'arrow_volley' : aToken.cat === 'air' ? 'cavalry_hooves'
+      const sound = ranged ? 'arrow_volley' : aToken.cat === 'air' ? 'cavalry_charge'
         : ln.kind === 'miss' ? null : ln.sfxOverride || 'blade_clash';
-      if (sound && ln.kind !== 'info') playFieldSound(sound, aToken, 0.45);
+      if (sound && ln.kind !== 'info') playFieldSound(sound, aToken, 0.9);
     }
     const isArquebus = Boolean(aToken && ARQUEBUS_IDS.has(aToken.id));
     const forcedMelee = ranged && tToken && aToken.mesh.position.distanceTo(tToken.mesh.position) < 2;
@@ -2289,6 +2330,7 @@ const Battle3DEngine = (function () {
           spawnShockwaveRing(tToken.mesh.position, 0xf59e0b, 2.2, 380);
           spawnWarSmoke(hitPos, 2, 0x453d34, 1.7, 0.38);
           triggerCameraShake(0.30);
+          playFieldSound('heavy_strike', tToken, 1);
           triggerHitStop(75);
         } else {
           triggerCameraShake(0.14);
@@ -2410,6 +2452,7 @@ const Battle3DEngine = (function () {
               else {
                 const flurryPt = tToken.mesh.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.75, (Math.random() - 0.5) * 0.4));
                 spawnSparkBurst(flurryPt, 12, 0xfbbf24);
+                playFieldSound('blade_clash', tToken, 0.6);
                 spawnSlashArc(flurryPt, aToken.side, 0xfef08a, 0.95, false);
                 applyImpactReaction(tToken, 0.08);
               }
@@ -2494,7 +2537,7 @@ const Battle3DEngine = (function () {
       spawnSparkBurst(hitPos, 22, 0xffffff);
       spawnSlashArc(hitPos.clone().add(new THREE.Vector3(0, 0.15, 0)), tToken.side, 0x38bdf8, 1.45, true);
       spawnSlashArc(hitPos.clone().add(new THREE.Vector3(0, -0.1, 0)), aToken.side, 0xfde047, 1.4, false);
-      playFieldSound('blade_clash', aToken, 0.72);
+      playFieldSound('blade_clash', aToken, 0.95);
     });
     // 第三合 (+300ms)：決死霸斬＋閃光點光源＋Hit-Stop＋微推鏡
     scheduleBattleTimer(300, () => {
@@ -2584,7 +2627,7 @@ const Battle3DEngine = (function () {
           spawnWarSmoke(target, 2, 0x4d4338, 1.9, 0.38);
           triggerCameraShake(0.36);
           triggerHitStop(75);
-          playFieldSound('blade_clash', tToken, 0.85);
+          playFieldSound('heavy_strike', tToken, 1);
           applyImpactReaction(tToken, 0.24);
         }
         if (tToken && tToken.alive) {
@@ -2810,7 +2853,7 @@ const Battle3DEngine = (function () {
 
     spawnWarSmoke(tgtPos, 2, isFire ? 0x3b2618 : 0x4b453d, 2.0, 0.38);
     spawnShockwaveRing(tgtPos, isFire ? 0xf97316 : (isStorm ? 0x38bdf8 : 0xfbbf24), 2.8, 480);
-    playFieldSound(isFire ? 'fire_attack' : 'strategy_gong', aToken, 0.72);
+    playFieldSound(isFire ? 'fire_attack' : 'strategy_gong', aToken, 0.95);
 
     if (isFire) {
       spawnSparkBurst(tgtPos.clone().add(new THREE.Vector3(0, 0.75, 0)), 18, 0xf97316);
@@ -2915,6 +2958,7 @@ const Battle3DEngine = (function () {
     const sp = new THREE.Sprite(mat);
     sp.scale.set(3.6, 0.96, 1);
     sp.position.set(worldPos.x, worldPos.y + 3.35, worldPos.z);
+    fitSpriteToView(sp, camera.aspect < 1 ? 0.7 : 0.3);
     sp.renderOrder = 32;
     scene.add(sp);
     particleSystems.push({
@@ -2928,6 +2972,23 @@ const Battle3DEngine = (function () {
       gravity: 0,
       fadeInOut: true
     });
+  }
+
+  /* 鏡頭貼近時，立體標牌會放大到超出畫面（直式手機最明顯）：限制占畫面寬度的比例並推回畫面內 */
+  function fitSpriteToView(sprite, maxFraction) {
+    if (!camera) return;
+    camera.updateMatrixWorld();
+    const local = sprite.position.clone().applyMatrix4(camera.matrixWorldInverse);
+    const depth = -local.z;
+    if (depth < 0.5) return;
+    const halfWidth = depth * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect / camera.zoom;
+    const shrink = Math.min(1, halfWidth * 2 * maxFraction / sprite.scale.x);
+    sprite.scale.multiplyScalar(shrink);
+    const limit = Math.max(0, halfWidth * 0.97 - sprite.scale.x / 2);
+    if (Math.abs(local.x) > limit) {
+      local.x = Math.sign(local.x) * limit;
+      sprite.position.copy(local.applyMatrix4(camera.matrixWorld));
+    }
   }
 
   /* 名將專屬戰法 3D 視覺特效（八大戰法手繪 Canvas2D 陣圖與演武大招） */
@@ -3099,7 +3160,7 @@ const Battle3DEngine = (function () {
       spawnWarSmoke(fxPos, 2, 0x3b2114, 2.3, 0.45);
       spawnShockwaveRing(fxPos, 0xea580c, 3.6, 760);
       spawnSparkBurst(fxPos.clone().add(new THREE.Vector3(0, 1.0, 0)), 24, 0xf97316);
-      playFieldSound('fire_attack', targetToken, 0.65);
+      playFieldSound('fire_attack', targetToken, 0.92);
     } else if (key === 'thunder_strike') {
       // 地面雷紋法印 + 三道交錯九天分叉天雷
       addTexPlane('thunder_seal', 5.2, 5.2, new THREE.Vector3(fxPos.x, fxY + 0.12, fxPos.z), {
@@ -3117,7 +3178,7 @@ const Battle3DEngine = (function () {
       window.MusouVfx?.createGpuBurst?.({ scene, origin: fxPos.clone().add(new THREE.Vector3(0, 1.1, 0)), count: 520, color: 0x38bdf8, speed: 6.2, life: 820, size: 19 });
       spawnShockwaveRing(fxPos, 0x0284c7, 3.5, 720);
       spawnSparkBurst(fxPos.clone().add(new THREE.Vector3(0, 1.1, 0)), 24, 0x38bdf8);
-      playFieldSound('cavalry_charge', targetToken, 0.65);
+      playFieldSound('cavalry_charge', targetToken, 0.92);
       if (isUltimate) {
         triggerCameraShake(0.26);
         triggerHitStop(45);
@@ -3143,7 +3204,7 @@ const Battle3DEngine = (function () {
       window.MusouVfx?.createGpuBurst?.({ scene, origin: fxPos.clone().add(new THREE.Vector3(0, 0.9, 0)), count: 460, color: 0xfbbf24, speed: 4.0, life: 1000, size: 18, gravity: -1.2 });
       spawnShockwaveRing(fxPos, 0xd97706, 3.4, 740);
       spawnSparkBurst(fxPos.clone().add(new THREE.Vector3(0, 1.0, 0)), 20, 0xfbbf24);
-      playFieldSound('strategy_gong', targetToken, 0.65);
+      playFieldSound('strategy_gong', targetToken, 0.92);
     } else if (key === 'piercing_volley') {
       // 破甲準星印 + 立體鎖定準星 + 三支金龍穿雲巨箭自斜空貫穿陣地
       const start = casterAnchor.clone().add(new THREE.Vector3(0, 1.35, 0));
@@ -3173,7 +3234,7 @@ const Battle3DEngine = (function () {
       }
       spawnShockwaveRing(anchor, 0xf59e0b, 3.0, 640);
       spawnSparkBurst(end, 22, 0xfbbf24);
-      playFieldSound('arrow_volley', targetToken, 0.68);
+      playFieldSound('arrow_volley', targetToken, 0.92);
     } else if (key === 'tidal_surge') {
       // 鳴梁漩渦陣 + 四面高聳浮世繪怒濤捲浪湧拍
       addTexPlane('whirlpool_seal', 5.6, 5.6, new THREE.Vector3(fxPos.x, fxY + 0.12, fxPos.z), {
@@ -3191,7 +3252,7 @@ const Battle3DEngine = (function () {
       }
       spawnShockwaveRing(fxPos, 0x0891b2, 3.5, 720);
       spawnSparkBurst(fxPos.clone().add(new THREE.Vector3(0, 1.0, 0)), 22, 0x22d3ee);
-      playFieldSound('war_drum', targetToken, 0.65);
+      playFieldSound('war_drum', targetToken, 0.92);
     } else if (key === 'aegis_command') {
       // 八角不動如山盾陣 + 四面大型環繞金剛獸面盾
       const shieldTarget = tToken ? aToken || targetToken : targetToken;
@@ -3210,7 +3271,7 @@ const Battle3DEngine = (function () {
       }
       spawnShockwaveRing(shPos, 0x059669, 3.2, 700);
       spawnSparkBurst(shPos.clone().add(new THREE.Vector3(0, 1.0, 0)), 20, 0x10b981);
-      playFieldSound('shield_block', shieldTarget, 0.65);
+      playFieldSound('shield_block', shieldTarget, 0.92);
     } else if (key === 'shadow_ambush') {
       // 暗影風魔陣 + 巨大十字寒芒斬 + 高速旋轉手裏劍（暗影保留正常混色，紫刃與粒子加算發光）
       const hitPos = anchor.clone().add(new THREE.Vector3(0, 1.2, 0));
@@ -3227,7 +3288,7 @@ const Battle3DEngine = (function () {
       spawnSlashArc(hitPos, aToken?.side || 'A', 0xa855f7, 2.1, true);
       spawnShockwaveRing(anchor, 0x7e22ce, 3.2, 660);
       spawnSparkBurst(hitPos, 22, 0xc084fc);
-      playFieldSound('blade_clash', targetToken, 0.65);
+      playFieldSound('blade_clash', targetToken, 0.92);
     } else {
       // overlord_cleave（霸王無雙：裂地破陣紋 + 立體旋轉月牙刀芒 + 雙重斬擊弧線）
       const hitPos = anchor.clone().add(new THREE.Vector3(0, 1.15, 0));
@@ -3247,7 +3308,7 @@ const Battle3DEngine = (function () {
       spawnSlashArc(hitPos, aToken?.side || 'A', 0xe11d48, 2.2, true);
       spawnShockwaveRing(anchor, 0xe11d48, 3.4, 680);
       spawnSparkBurst(hitPos, 24, 0xfbbf24);
-      playFieldSound('blade_clash', targetToken, 0.72);
+      playFieldSound('blade_clash', targetToken, 0.92);
       if (isUltimate) triggerCameraShake(0.25);
     }
   }
@@ -3257,9 +3318,26 @@ const Battle3DEngine = (function () {
     token.currentHp = Math.max(0, newHp);
     token.hpTransition = { from: previousHp, to: token.currentHp, startedAt: combatNow(), duration };
     if (token.currentHp >= previousHp) token.visualHp = token.currentHp;
-    if (token.hud && token.hud.redraw) {
-      token.hud.redraw(token.currentHp);
-      token.hud.tex.needsUpdate = true;
+    if (!token.hud?.redraw) return;
+    // 名牌重繪排入佇列分散到各畫面；停格時沒有下一幀可等，直接畫
+    if (isAnimationPaused || battleSettled) refreshTokenHud(token);
+    else token.hudDirty = true;
+  }
+
+  function refreshTokenHud(token) {
+    token.hudDirty = false;
+    const key = `${Math.round(token.currentHp)}|${token.alive ? 1 : 0}|${token.captured ? 1 : 0}|${showUnitLabels ? 1 : 0}|${document.documentElement.dataset.theme}`;
+    if (token.hud.drawnKey === key) return;
+    token.hud.drawnKey = key;
+    token.hud.redraw(token.currentHp);
+    token.hud.tex.needsUpdate = true;
+  }
+
+  function flushTokenHuds(limit = 2) {
+    for (const token of unitsMap.values()) {
+      if (!token.hudDirty) continue;
+      refreshTokenHud(token);
+      if (--limit <= 0) return;
     }
   }
 
@@ -3286,7 +3364,7 @@ const Battle3DEngine = (function () {
       spawnBattleScar(token.mesh.position, 1.15, false);
       triggerCameraShake(0.38);
       triggerHitStop(80);
-      playFieldSound(captured ? 'war_drum' : 'warlord_fall', token, 0.85);
+      playFieldSound(captured ? 'war_drum' : 'warlord_fall', token, 1);
       triggerImpactVignette(captured ? 'rgba(217, 119, 6, 0.36)' : 'rgba(220, 38, 38, 0.34)');
     } else {
       spawnDustPuff(token.mesh.position);
@@ -3495,10 +3573,95 @@ const Battle3DEngine = (function () {
   function renderFrame() {
     if (contextLost || (renderer && renderer.getContext().isContextLost())) return;
     if (!renderer || !scene || !camera) return;
+    shadowFrameParity = !shadowFrameParity;
+    if (shadowFrameParity || isAnimationPaused) renderer.shadowMap.needsUpdate = true;
     if (window.MusouVfx?.renderFrame) {
       window.MusouVfx.renderFrame(renderer, scene, camera);
     } else {
       renderer.render(scene, camera);
+    }
+    pinShaderPrograms();
+  }
+
+  /* Three.js 會在「最後一個使用者」dispose 時刪除著色器程式，短命特效因此每發都重新編譯而凍結畫面。
+     多登記一個使用者即可讓程式常駐到引擎結束；材質與幾何仍照常釋放。 */
+  function pinShaderPrograms() {
+    const programs = renderer?.info?.programs;
+    if (!programs) return;
+    for (let i = 0; i < programs.length; i++) {
+      if (programs[i].isPinned) continue;
+      programs[i].isPinned = true;
+      programs[i].usedTimes++;
+    }
+  }
+
+  /* 開戰前把全部短命特效的著色器先編譯並實際畫過一次，交戰中就不會再因首次出現而凍結。
+     期間凍結戰場時鐘，部隊不會「瞬移」掉進軍過程。 */
+  /* 營帳、山岩、木柵等不會動的佈景：矩陣算好一次後不再逐幀重算 */
+  function freezeStaticScenery() {
+    [envPropsGroup, landscapeGroup, terrainDecorationGroup, waterwayGroup, campFortificationsGroup].forEach(root => {
+      if (!root) return;
+      root.traverse(obj => {
+        obj.updateMatrix();
+        obj.matrixAutoUpdate = false;
+      });
+      root.updateMatrixWorld(true);
+    });
+  }
+
+  async function prewarmEffects(maxModelWaitMs = 1500) {
+    if (!isInitialized || !renderer || !scene || contextLost || !isEnabled) return;
+    const holdClock = combatPausedAt === null;
+    if (holdClock) combatPausedAt = performance.now();
+    try {
+      await Promise.race([ensureModelsLoaded(), new Promise(resolve => setTimeout(resolve, maxModelWaitMs))]);
+      if (!renderer || contextLost) return;
+      freezeStaticScenery();
+      const group = new THREE.Group();
+      const plane = new THREE.PlaneGeometry(1, 1);
+      const cloud = new THREE.BufferGeometry();
+      cloud.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
+      cloud.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1], 3));
+      const map = ensureDustTexture();
+      const soft = { transparent: true, opacity: 0.01, depthWrite: false };
+      const flat = opts => new THREE.MeshBasicMaterial({ ...soft, ...opts });
+      const both = THREE.DoubleSide;
+      const instanced = new THREE.InstancedMesh(plane, flat({}), 1);
+      instanced.setMatrixAt(0, new THREE.Matrix4());
+      group.add(
+        instanced,
+        new THREE.Mesh(plane, flat({})), new THREE.Mesh(plane, flat({ side: both })),
+        new THREE.Mesh(plane, flat({ map })), new THREE.Mesh(plane, flat({ map, side: both })),
+        new THREE.Mesh(plane, flat({ side: both, fog: false })), new THREE.Mesh(plane, flat({ map, side: both, fog: false })),
+        new THREE.Mesh(plane, flat({ map: getSkillVfxTexture('bagua_seal'), side: both })),
+        new THREE.Sprite(new THREE.SpriteMaterial({ map, ...soft })),
+        new THREE.Sprite(new THREE.SpriteMaterial({ map, ...soft, fog: false })),
+        new THREE.Points(cloud, new THREE.PointsMaterial({ map: ensureSparkTexture(), size: 0.1, vertexColors: true, ...soft }))
+      );
+      group.children.forEach(obj => {
+        obj.frustumCulled = false;
+        obj.scale.setScalar(0.001);
+        obj.layers.enable(1);
+      });
+      group.position.set(0, 0.4, 0);
+      scene.add(group);
+      renderer.compile(scene, camera); // 開場時還在鏡頭外的武將、軍旗材質也一併備妥
+      const burst = window.MusouVfx?.createGpuBurst?.({ scene, origin: group.position, count: 24, size: 0.01, speed: 0.01, life: 1 });
+      renderFrame();
+      scene.remove(group);
+      if (burst) window.MusouVfx.tick(performance.now() + 60000);
+      group.children.forEach(obj => { obj.material.dispose(); if (obj.isInstancedMesh) obj.dispose(); });
+      plane.dispose();
+      cloud.dispose();
+    } catch (err) {
+      console.warn('[Battle3D] effect prewarm skipped:', err);
+    } finally {
+      if (holdClock && combatPausedAt !== null && !audioPaused) {
+        combatPausedDuration += performance.now() - combatPausedAt;
+        combatPausedAt = null;
+      }
+      lastTimestamp = combatNow();
+      pacing.reset();
     }
   }
 
@@ -3678,11 +3841,13 @@ const Battle3DEngine = (function () {
     geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
     const mat = new THREE.PointsMaterial({
-      size: 0.22,
+      map: ensureSparkTexture(),
+      size: 0.3,
       vertexColors: true,
       transparent: true,
       opacity: 1,
-      depthWrite: false
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
     });
     const pts = new THREE.Points(geo, mat);
     scene.add(pts);
@@ -3806,8 +3971,7 @@ const Battle3DEngine = (function () {
 
   function updateCommanderLabels() {
     if (!camera || !container) return;
-    const height = container.clientHeight || 340;
-    const width = container.clientWidth || 960;
+    const height = stageHeight, width = stageWidth; // 由 onWindowResize 更新；逐幀讀 clientWidth 會強制重算版面
     const topInset = 40;
     const bottomInset = 90;
     const labelAreaHeight = Math.max(1, height - topInset - bottomInset);
@@ -3815,6 +3979,12 @@ const Battle3DEngine = (function () {
     const narrow = width < 520;
     const layoutKey = `${width}x${height}:${cameraView}:${showUnitLabels ? 1 : 0}`;
     const shouldSmooth = !isAnimationPaused && !isDragging && layoutKey === lastLabelLayoutKey;
+    // 避讓搜尋很貴：約每 60ms 重新排版一次，其餘畫面只讓名牌跟著部隊平移
+    const labelNow = performance.now();
+    const anchorEase = 1 - Math.exp(-Math.min(100, labelNow - lastLabelFrameAt) / 67);
+    lastLabelFrameAt = labelNow;
+    const solveLayout = !shouldSmooth || labelNow - lastLabelSolveAt >= 60;
+    if (solveLayout) lastLabelSolveAt = labelNow;
     lastLabelLayoutKey = layoutKey;
 
     const orderedTokens = [...unitsMap.values()].sort((a, b) => {
@@ -3854,8 +4024,13 @@ const Battle3DEngine = (function () {
         token.hud.smoothAnchorX = rawX;
         token.hud.smoothAnchorY = rawY;
       } else {
-        token.hud.smoothAnchorX += (rawX - token.hud.smoothAnchorX) * 0.22;
-        token.hud.smoothAnchorY += (rawY - token.hud.smoothAnchorY) * 0.22;
+        token.hud.smoothAnchorX += (rawX - token.hud.smoothAnchorX) * anchorEase;
+        token.hud.smoothAnchorY += (rawY - token.hud.smoothAnchorY) * anchorEase;
+      }
+      const glide = !solveLayout && !narrow && token.hud.prevRect && token.hud.solvedAnchorX != null;
+      if (!glide) {
+        token.hud.solvedAnchorX = token.hud.smoothAnchorX;
+        token.hud.solvedAnchorY = token.hud.smoothAnchorY;
       }
       let x = Math.max(minX, Math.min(maxX, token.hud.smoothAnchorX));
       let y = Math.max(minY, Math.min(maxY, token.hud.smoothAnchorY));
@@ -3868,6 +4043,11 @@ const Battle3DEngine = (function () {
       if (narrow) {
         x = token.side === 'A' ? minX + 1 : maxX - 1;
         y = topInset + (++sideIndex[token.side] - 0.5) * labelAreaHeight / Math.max(1, sideRows[token.side]);
+      } else if (glide) {
+        x = Math.max(minX, Math.min(maxX, token.hud.prevRect.x + token.hud.smoothAnchorX - token.hud.solvedAnchorX));
+        y = Math.max(minY, Math.min(maxY, token.hud.prevRect.y + token.hud.smoothAnchorY - token.hud.solvedAnchorY));
+        token.hud.solvedAnchorX = token.hud.smoothAnchorX;
+        token.hud.solvedAnchorY = token.hud.smoothAnchorY;
       } else {
         const prev = token.hud.prevRect;
         const outDir = token.side === 'A' ? -1 : 1;
@@ -3997,48 +4177,44 @@ const Battle3DEngine = (function () {
     window.SoundEngine.playSkillImpact(fxKey, aToken?.side || 'A', spatialOpts);
   }
 
+  /* 接戰處的揚塵：人馬踩踏與倒地激起的塵土，讓戰線看起來是混戰而不是站樁 */
+  function updateBattleDust(now) {
+    if (battleSettled || !battleMotionActive || now < nextBattleDustAt) return;
+    nextBattleDustAt = now + (isLowPowerDevice ? 760 : 340);
+    if (particleSystems.length > 120 || currentWeatherKey === 'storm') return;
+    const engaged = [...unitsMap.values()].filter(token => token.alive && token.engagement && (!token.march || token.march.finished));
+    if (!engaged.length) return;
+    const spot = engaged[Math.floor(Math.random() * engaged.length)].mesh.position;
+    spawnWarSmoke({ x: spot.x + (Math.random() - 0.5) * 2.2, y: spot.y, z: spot.z + (Math.random() - 0.5) * 2.2 }, 1, 0x9a8468, 2.6, 0.26);
+  }
+
   function updateFieldAudio(now) {
     if (battleSettled || audioPaused) return;
+    const marchDue = now - lastMarchSoundAt > 1000;
+    const meleeDue = battleMotionActive && now > nextMeleeSoundAt;
+    if (!marchDue && !meleeDue) return;
     const living = [...unitsMap.values()].filter(token => token.alive);
-    if (now - lastMarchSoundAt > 1100) {
-      const cavalry = living.find(token => token.cat === 'air' && token.figureState === 'move');
-      if (cavalry) playFieldSound('cavalry_hooves', cavalry, 0.45);
+    if (marchDue) {
+      const cavalry = living.find(token => token.cat === 'air' && (token.figureState === 'move' || (token.march && !token.march.finished)));
+      if (cavalry) playFieldSound('cavalry_hooves', cavalry, 0.8);
       lastMarchSoundAt = now;
     }
-    if (battleMotionActive && now - lastMeleeSoundAt > 1700) {
-      const front = living.filter(token => !['air_defense', 'support'].includes(token.cat) && !token.formationRanged);
-      const nearest = front.sort((a, b) => camera.position.distanceTo(a.mesh.position) - camera.position.distanceTo(b.mesh.position))[0];
-      if (nearest) playFieldSound(Math.floor(now / 1700) % 2 ? 'shield_block' : 'blade_clash', nearest, 0.28);
-      lastMeleeSoundAt = now;
+    if (meleeDue) {
+      // 雙方真正接敵後，兵刃聲此起彼落；人越多、越近身越密
+      const front = living.filter(token => !['air_defense', 'support'].includes(token.cat) && !token.formationRanged
+        && (!token.march || token.march.finished));
+      if (front.length && (meleeActive || front.some(token => token.engagement))) {
+        const token = front[Math.floor(Math.random() * front.length)];
+        const roll = Math.random();
+        playFieldSound(roll < 0.62 ? 'blade_clash' : roll < 0.9 ? 'shield_block' : 'army_shout', token, 0.22 + Math.random() * 0.2);
+      }
+      nextMeleeSoundAt = now + (meleeActive ? 210 : 430) + Math.random() * (meleeActive ? 260 : 420);
     }
   }
 
   /* ----------------------------------------------------
      WebGL 情境遺失／恢復：遺失時停止渲染並通知介面退回 2D，恢復後由 Three.js 重建 GL 狀態並重繪
      ---------------------------------------------------- */
-  /* 特效畫質已自動降級後仍持續低於約 28fps：將渲染像素比降為 1（僅降一次，不重編譯材質） */
-  function monitorRendererPerf(_frameCpuMs, isBattleRunning) {
-    if (rendererDowngraded || !isBattleRunning || !renderer) return;
-    if ((window.MusouVfx?.getQuality?.() || 'high') === 'high') return; // 先讓特效自動降級生效
-    const now = performance.now();
-    if (!monitorRendererPerf.last) { monitorRendererPerf.last = now; return; }
-    const wallDt = (now - monitorRendererPerf.last) / 1000;
-    monitorRendererPerf.last = now;
-    if (wallDt <= 0 || wallDt > 0.5) return;
-    perfAccumTime += wallDt;
-    perfAccumFrames++;
-    if (perfAccumTime < 3) return;
-    const avgFps = perfAccumFrames / perfAccumTime;
-    perfAccumTime = 0;
-    perfAccumFrames = 0;
-    if (avgFps < 28 && renderer.getPixelRatio() > 1) {
-      rendererDowngraded = true;
-      renderer.setPixelRatio(1);
-      onWindowResize();
-      console.info(`[Battle3D] 平均 ${avgFps.toFixed(1)}fps，渲染像素比已降為 1。`);
-    }
-  }
-
   function onWebglContextLost(event) {
     event.preventDefault(); // 允許瀏覽器稍後恢復情境
     contextLost = true;
@@ -4080,6 +4256,8 @@ const Battle3DEngine = (function () {
 
     function animate(now) {
       const frameStart = performance.now();
+      if (pacing.lock30 && frameStart - pacing.lastFrameAt < 26) { scheduleNextFrame(0); return; }
+      pacing.lastFrameAt = frameStart;
       now = combatNow();
       if (!isEnabled) {
         scheduleNextFrame(0);
@@ -4097,8 +4275,7 @@ const Battle3DEngine = (function () {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTimestamp) / 1000));
       lastTimestamp = now;
       window.MusouVfx?.tick?.(performance.now());
-      window.MusouVfx?.recordFrameDt?.(dt, battleMotionActive && !cutinFrozen);
-      monitorRendererPerf(performance.now() - frameStart, battleMotionActive && !cutinFrozen);
+      monitorRendererPerf(battleMotionActive);
       const elapsed = now * 0.001;
       bannerWindUniform.value = now < finaleCelebrationUntil ? elapsed * 2.15 : elapsed;
       const inHitStop = now < hitStopUntil || cutinFrozen;
@@ -4382,8 +4559,10 @@ const Battle3DEngine = (function () {
       });
       updateCameraPosition();
 
+      flushTokenHuds();
       updateCommanderLabels();
       updateFieldAudio(now);
+      updateBattleDust(now);
 
       // 3. 營寨火盆躍動、本陣旗林迎風飄盪、裊裊烽煙與流動河水波光
       for (let i = 0; i < brazierLights.length; i++) {
@@ -4430,13 +4609,13 @@ const Battle3DEngine = (function () {
       // 4. 暴雨粒子斜落
       if (weatherParticles && currentWeatherKey === 'storm') {
         const pos = weatherParticles.geometry.attributes.position;
-        for (let i = 0; i < pos.count; i++) {
-          let py = pos.getY(i) - 21 * dt;
-          let px = pos.getX(i) + 3.2 * dt;
-          if (py < 0) py = 14;
-          if (px > 17) px = -17;
-          pos.setY(i, py);
-          pos.setX(i, px);
+        const drops = pos.array;
+        for (let i = 0; i < drops.length; i += 6) {
+          let fall = -21 * dt, drift = 3.2 * dt;
+          if (drops[i + 1] + fall < 0) fall += 14;
+          if (drops[i] + drift > 17) drift -= 34;
+          drops[i] += drift; drops[i + 3] += drift;
+          drops[i + 1] += fall; drops[i + 4] += fall;
         }
         pos.needsUpdate = true;
       }
@@ -4621,9 +4800,7 @@ const Battle3DEngine = (function () {
         const remaining = Math.max(0, 1 - (now - fp.startedAt) / fp.duration);
         fp.mat.opacity = Math.min(1, remaining * 1.4);
         if (remaining === 0) {
-          scene.remove(fp.sprite);
-          fp.tex.dispose();
-          fp.mat.dispose();
+          recyclePopup(fp);
           floatingPopups.splice(i, 1);
         }
       }
@@ -4717,11 +4894,7 @@ const Battle3DEngine = (function () {
         sw.mesh.material.dispose();
       });
       shockwaves = [];
-      floatingPopups.forEach(fp => {
-        if (scene && fp.sprite) scene.remove(fp.sprite);
-        fp.tex.dispose();
-        fp.mat.dispose();
-      });
+      floatingPopups.forEach(recyclePopup);
       floatingPopups = [];
       skillFlashLights.forEach(slot => { slot.light.intensity = 0; slot.duration = 0; });
     }
@@ -4860,11 +5033,7 @@ const Battle3DEngine = (function () {
     });
     particleSystems = [];
 
-    floatingPopups.forEach((fp) => {
-      if (scene && fp.sprite) scene.remove(fp.sprite);
-      fp.tex.dispose();
-      fp.mat.dispose();
-    });
+    floatingPopups.forEach(recyclePopup);
     floatingPopups = [];
 
     hitStopUntil = 0;
@@ -4874,11 +5043,64 @@ const Battle3DEngine = (function () {
     camShakeOffset.set(0, 0, 0);
   }
 
+  /* 畫面節奏監控：以「幀間隔中位數」判斷持續負載（單次凍結不計），逐級調降渲染解析度。
+     若降級後沒有變快，代表瓶頸在 CPU 或螢幕／省電模式本身鎖幀，便還原並停止嘗試。 */
+  const pacing = {
+    samples: [], medianMs: 0, last: 0, before: 0, settled: false, lock30: false, lastFrameAt: 0,
+    reset() { this.samples = []; this.last = 0; },
+    record(now) {
+      const gap = now - this.last;
+      this.last = now;
+      if (gap <= 0 || gap > 250) return false;
+      this.samples.push(gap);
+      if (this.samples.length < 45) return false;
+      this.medianMs = this.samples.sort((a, b) => a - b)[Math.floor(this.samples.length / 2)];
+      this.samples = [];
+      return true;
+    }
+  };
+  const RESOLUTION_STEPS = [1.25, 1, 0.82, 0.68];
+
+  function setRenderScale(ratio) {
+    renderer.setPixelRatio(ratio);
+    window.MusouVfx?.setPixelRatio?.(ratio);
+    renderer.shadowMap.needsUpdate = true;
+  }
+
+  function monitorRendererPerf(isBattleRunning) {
+    if (!renderer || !isBattleRunning || document.hidden) { pacing.last = 0; return; }
+    const now = performance.now();
+    if (!pacing.last) { pacing.last = now; return; }
+    if (!pacing.record(now) || pacing.settled) return;
+    if (pacing.before) {
+      if (pacing.medianMs > pacing.before * 0.92) {
+        setRenderScale(pacing.previousRatio);
+        pacing.settled = true;
+        pacing.before = 0;
+        pacing.lock30 = pacing.medianMs > 21; // 達不到 60fps 時固定 30fps：穩定間隔比忽快忽慢順眼，也省電降溫
+        return;
+      }
+      pacing.before = 0;
+    }
+    if (pacing.medianMs <= 21) return;
+    if (window.MusouVfx?.autoDowngrade?.()) return; // 先停泛光／減粒子，再動解析度
+    const current = renderer.getPixelRatio();
+    const next = RESOLUTION_STEPS.find(step => step < current - 0.01);
+    if (!next) { pacing.settled = true; pacing.lock30 = true; return; }
+    pacing.before = pacing.medianMs;
+    pacing.previousRatio = current;
+    rendererDowngraded = true;
+    setRenderScale(next);
+    console.info(`[Battle3D] 每幀 ${pacing.medianMs.toFixed(1)}ms，渲染像素比調整為 ${next}。`);
+  }
+
   function onWindowResize() {
     if (!renderer || !camera || !container) return;
     const width = container.clientWidth || 960;
     const height = container.clientHeight || 340;
     if (width <= 0 || height <= 0) return;
+    stageWidth = width;
+    stageHeight = height;
     camera.aspect = width / height;
     camera.fov = getBattleCameraFov(camera.aspect);
     camera.updateProjectionMatrix();
@@ -4904,6 +5126,7 @@ const Battle3DEngine = (function () {
       pixelRatio: renderer ? renderer.getPixelRatio() : 0,
       cameraView,
       cameraShakeEnabled,
+      frameMs: pacing.medianMs,
       unitLabels: showUnitLabels,
       nameLabelsIgnoreFog: [...unitsMap.values()].every(token => token.hud.sprite.material.fog === false),
       cameraPosition: camera ? camera.position.toArray() : [],
@@ -5013,6 +5236,8 @@ const Battle3DEngine = (function () {
     setCutinFreeze,
     isCameraShakeEnabled: () => cameraShakeEnabled,
     getDebugState,
+    prewarmEffects,
+    isContextLost: () => contextLost,
     whenModelsReady: ensureModelsLoaded
   };
 })();

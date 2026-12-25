@@ -67,10 +67,11 @@ try:
 
         page.evaluate("() => window.__loseExt.restoreContext()")
         page.wait_for_function("() => Battle3DEngine.getDebugState().contextLost === false", timeout=5000)
-        page.evaluate("() => document.querySelector('#btnToggle3DView').click()")
+        assert page.locator('#battle3DWrapper').is_hidden(), "本場已退回 2D，不應中途再切換"
+        page.evaluate("() => { window.__db15.showBattle(window.__db15.lastBattle(), { isReplay: true }); }")
         page.wait_for_timeout(500)
-        assert page.locator('#battle3DWrapper').is_visible(), "恢復後應可切回 3D"
-        print("[PASS] WebGL 情境恢復 → 可切回 3D 沙盤")
+        assert page.locator('#battle3DWrapper').is_visible(), "恢復後下一場應自動回到 3D"
+        print("[PASS] WebGL 情境恢復 → 下一場自動回到 3D 沙盤")
 
         real = [e for e in errors if 'peerjs' not in e.lower() and 'firebase' not in e.lower()]
         assert not real, f"頁面 JS 錯誤：{real}"

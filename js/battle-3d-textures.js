@@ -908,10 +908,28 @@ const Battle3DTextures = (function () {
     return dustTexture;
   }
 
+  /* 火星：白熾核心＋柔和外暈（取代原本的方形粒子） */
+  let sparkTexture = null;
+  function ensureSparkTexture() {
+    if (sparkTexture) return sparkTexture;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    const glow = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    glow.addColorStop(0, 'rgba(255,255,255,1)');
+    glow.addColorStop(0.16, 'rgba(255,250,235,0.95)');
+    glow.addColorStop(0.4, 'rgba(255,255,255,0.32)');
+    glow.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, 64, 64);
+    sparkTexture = new THREE.CanvasTexture(canvas);
+    return sparkTexture;
+  }
+
   return {
     VFX_PALETTES, createSkyBackdropTexture, createRiverTexture, createTerrainTexture, mergeStaticGeos,
     createCampPennantTexture, getBannerTexture, roundRectPath, getSkillVfxTexture, getBaguaTexture,
-    getScarTexture, ensureDustTexture
+    getScarTexture, ensureDustTexture, ensureSparkTexture
   };
 })();
 

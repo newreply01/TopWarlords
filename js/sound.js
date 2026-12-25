@@ -5,7 +5,7 @@
    支援左右陣營立體聲定位、多取樣輪替防機械感、戶外山谷空間殘響與平滑 BGM 交叉淡入淡出
    ===================================================== */
 (function () {
-  const AUDIO_VER = '7.16.0';
+  const AUDIO_VER = '7.17.0';
   const BASE_PATH = 'assets/audio/';
 
   const CLIP_MANIFEST = {
@@ -18,6 +18,11 @@
     blade_clash_1: `${BASE_PATH}blade_clash_1.mp3?v=${AUDIO_VER}`,
     blade_clash_2: `${BASE_PATH}blade_clash_2.mp3?v=${AUDIO_VER}`,
     blade_clash_3: `${BASE_PATH}blade_clash_3.mp3?v=${AUDIO_VER}`,
+    blade_clash_4: `${BASE_PATH}blade_clash_4.mp3?v=${AUDIO_VER}`,
+    battle_cry: `${BASE_PATH}battle_cry.mp3?v=${AUDIO_VER}`,
+    army_shout: `${BASE_PATH}army_shout.mp3?v=${AUDIO_VER}`,
+    battle_ambience: `${BASE_PATH}battle_ambience.mp3?v=${AUDIO_VER}`,
+    battle_drums: `${BASE_PATH}battle_drums.mp3?v=${AUDIO_VER}`,
     heavy_strike: `${BASE_PATH}heavy_strike.mp3?v=${AUDIO_VER}`,
     shield_block: `${BASE_PATH}shield_block.mp3?v=${AUDIO_VER}`,
     arrow_volley: `${BASE_PATH}arrow_volley.mp3?v=${AUDIO_VER}`,
@@ -33,12 +38,15 @@
   // 先載入戰場核心音效；長篇 BGM 採按需延遲載入，預設靜音時不浪費 1.64MB 流量
   const SFX_KEYS = [
     'ui_click', 'equip', 'war_drum', 'war_horn',
-    'blade_clash_1', 'blade_clash_2', 'blade_clash_3', 'heavy_strike',
+    'blade_clash_1', 'blade_clash_2', 'blade_clash_3', 'blade_clash_4', 'heavy_strike',
+    'battle_cry', 'army_shout', 'battle_ambience', 'battle_drums',
     'shield_block', 'cavalry_charge', 'cavalry_hooves', 'arrow_volley',
     'fire_attack', 'strategy_gong', 'warlord_fall', 'victory', 'defeat'
   ];
   const BGM_KEYS = ['bgm_battle', 'bgm_prep'];
   const PRIORITY_KEYS = SFX_KEYS.concat(BGM_KEYS);
+  // 同時發聲上限：交戰密集時捨棄較小聲的次要音效，避免混濁與手機 CPU 負擔
+  const MAX_SPATIAL_VOICES = (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ? 14 : 24;
 
   // 8 大無雙技能流派：全數採用真實樂器與冷兵器錄音（單一清脆起手音 + 3D 爆發實音，無合成音色）
   const SKILL_AUDIO_PROFILES = {
@@ -140,7 +148,9 @@
     currentBgmGain: null,
     unlocked: false,
     spatialSources: new Set(),
+    lastVoice: {},              // 每種音效最近一次的發聲節點，供尾音退場使用
     finaleNodes: new Set(),
+    battlefield: null,          // 戰場底層：{ intensity, paused, nodes }
     _cheerNoiseBuffer: null,
     enabled: readSoundPref(),
     bgmEnabled: readBgmPref(),
@@ -182,10 +192,11 @@
       // 複製一份 ArrayBuffer 避免 decodeAudioData detach 後無法重試
       const copy = ab.slice(0);
       return new Promise((resolve) => {
-        this.ctx.decodeAudioData(
+        const pending = this.ctx.decodeAudioData(
           copy,
           (audioBuf) => {
             this.buffers[key] = audioBuf;
+            if (this.battlefield && (key === 'battle_ambience' || key === 'battle_drums')) this._startBattlefieldLoop(key);
             if (
               this.enabled && this.bgmEnabled &&
               ((key === 'bgm_prep' && this.currentBgmMode === 'prep' && !this.currentBgmNode) ||
@@ -197,6 +208,7 @@
           },
           () => resolve(null)
         );
+        pending?.catch?.(() => { }); // 失敗已由上方回呼處理，避免再拋出未捕捉的 Promise 錯誤
       });
     },
 
@@ -213,11 +225,22 @@
         this.masterGain.gain.setValueAtTime(this.enabled ? 0.92 : 0.0001, now);
 
         this.masterComp = this.ctx.createDynamicsCompressor();
-        this.masterComp.threshold.setValueAtTime(-10, now);
-        this.masterComp.knee.setValueAtTime(14, now);
-        this.masterComp.ratio.setValueAtTime(6, now);
-        this.masterComp.attack.setValueAtTime(0.003, now);
-        this.masterComp.release.setValueAtTime(0.2, now);
+        // 先溫和黏合（起音放行，保留兵刃的打擊感），再以限幅器防止多聲部疊加時爆音
+        this.masterComp.threshold.setValueAtTime(-12, now);
+        this.masterComp.knee.setValueAtTime(12, now);
+        this.masterComp.ratio.setValueAtTime(1.8, now);
+        this.masterComp.attack.setValueAtTime(0.025, now);
+        this.masterComp.release.setValueAtTime(0.16, now);
+        this.masterLimiter = this.ctx.createDynamicsCompressor();
+        this.masterLimiter.threshold.setValueAtTime(-3, now);
+        this.masterLimiter.knee.setValueAtTime(0, now);
+        this.masterLimiter.ratio.setValueAtTime(20, now);
+        this.masterLimiter.attack.setValueAtTime(0.001, now);
+        this.masterLimiter.release.setValueAtTime(0.09, now);
+
+        // 戰場底層匯流排：重擊瞬間壓低它，讓打擊聲跳出來
+        this.fieldBus = this.ctx.createGain();
+        this.fieldBus.gain.setValueAtTime(1, now);
 
         this.sfxBus = this.ctx.createGain();
         this.sfxBus.gain.setValueAtTime(this.sfxVolume, now);
@@ -245,12 +268,19 @@
         this.reverbSend = this.ctx.createGain();
         this.reverbSend.gain.setValueAtTime(0.18, now);
 
-        this.sfxBus.connect(this.masterComp);
+        // 預留餘裕：多聲部疊加時仍保有打擊起伏，不會被限幅器壓成一片噪音
+        this.headroom = this.ctx.createGain();
+        this.headroom.gain.setValueAtTime(0.44, now);
+
+        this.fieldBus.connect(this.sfxBus);
+        this.sfxBus.connect(this.headroom);
+        this.headroom.connect(this.masterComp);
         this.sfxBus.connect(this.reverbNode);
         this.reverbNode.connect(this.reverbSend);
         this.reverbSend.connect(this.masterComp);
         this.bgmBus.connect(this.masterComp);
-        this.masterComp.connect(this.masterGain);
+        this.masterComp.connect(this.masterLimiter);
+        this.masterLimiter.connect(this.masterGain);
         this.masterGain.connect(this.ctx.destination);
 
         // 解碼所有已下載完成的音訊
@@ -290,8 +320,10 @@
         if (this.bgmEnabled && this.currentBgmMode && !this.currentBgmNode) {
           this._startBgmSource(this.currentBgmMode);
         }
+        window.dispatchEvent?.(new CustomEvent('soundengine:enabled')); // 戰鬥中重新開聲：由戰場畫面決定是否恢復環境聲
       } else {
         this.stopSpatial();
+        this.stopBattlefield(0.1);
         if (this.masterGain && this.ctx) {
           this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
           this.masterGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.03);
@@ -371,6 +403,7 @@
     // 切換古戰場動態配樂 ('prep': 議事點將古箏交響 | 'battle': 兩軍交鋒戰鼓管弦)
     playBgm(mode = 'prep') {
       const normalized = mode === 'battle' ? 'battle' : 'prep';
+      if (normalized === 'prep') this.stopBattlefield();
       if (this.currentBgmMode === normalized && this.currentBgmNode) return;
       this.currentBgmMode = normalized;
       if (!this.enabled || !this.bgmEnabled) return;
@@ -444,6 +477,102 @@
       this.bgmBus.gain.setTargetAtTime(restGain, now + holdSec, 0.45);
     },
 
+    /* 戰場底層：遠近人海廝殺（ambience）＋進軍戰鼓（drums），音量與清晰度隨戰況升溫。
+       屬於音效而非配樂，受音效開關與音效音量控制。 */
+    startBattlefield(intensity = 0.3) {
+      if (!this.enabled) return;
+      this.init();
+      if (!this.ctx) return;
+      this.stopBattlefield(0.2);
+      this.battlefield = { intensity, paused: false, nodes: {} };
+      this._startBattlefieldLoop('battle_ambience');
+      this._startBattlefieldLoop('battle_drums');
+    },
+
+    _startBattlefieldLoop(key) {
+      const field = this.battlefield;
+      const buf = this.buffers[key];
+      if (!field || field.nodes[key] || !buf || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      // MP3 頭尾有編碼靜音，縮小循環範圍避免接縫空拍
+      src.loopStart = 0.03;
+      src.loopEnd = Math.max(1, buf.duration - 0.05);
+      const tone = this.ctx.createBiquadFilter();
+      tone.type = 'lowpass';
+      tone.frequency.setValueAtTime(1200, now);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      src.connect(tone);
+      tone.connect(gain);
+      gain.connect(this.fieldBus);
+      src.onended = () => { src.disconnect(); tone.disconnect(); gain.disconnect(); };
+      src.start(now, src.loopStart);
+      field.nodes[key] = { src, tone, gain };
+      this._applyBattlefieldMix(1.2);
+    },
+
+    _applyBattlefieldMix(glide = 0.8) {
+      const field = this.battlefield;
+      if (!field || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const heat = field.paused || field.hidden ? 0 : field.intensity;
+      const levels = {
+        // 底層要比單次兵刃聲低一截，刀劍與吶喊才跳得出來
+        battle_ambience: heat ? 0.16 + heat * 0.26 : 0.0001,
+        battle_drums: heat > 0.25 ? 0.10 + heat * 0.24 : 0.0001
+      };
+      Object.entries(field.nodes).forEach(([key, node]) => {
+        node.gain.gain.cancelScheduledValues(now);
+        node.gain.gain.setTargetAtTime(levels[key], now, glide / 3);
+        node.tone.frequency.setTargetAtTime(1200 + heat * heat * 8200, now, glide / 3); // 由遠而近
+      });
+    },
+
+    setBattleIntensity(intensity) {
+      if (!this.battlefield) return;
+      this.battlefield.intensity = Math.max(0.05, Math.min(1, Number(intensity) || 0));
+      this._applyBattlefieldMix(1.4);
+    },
+
+    setBattlefieldPaused(paused) {
+      if (!this.battlefield) return;
+      this.battlefield.paused = Boolean(paused);
+      this._applyBattlefieldMix(paused ? 0.25 : 0.8);
+    },
+
+    // 分頁切到背景：與「暫停戰鬥」分開記錄，切回來時不會讓暫停中的戰場又出聲
+    setBattlefieldHidden(hidden) {
+      if (!this.battlefield) return;
+      this.battlefield.hidden = Boolean(hidden);
+      this._applyBattlefieldMix(hidden ? 0.25 : 0.8);
+    },
+
+    stopBattlefield(fadeSec = 0.7) {
+      const field = this.battlefield;
+      this.battlefield = null;
+      if (!field || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      Object.values(field.nodes).forEach(({ src, gain }) => {
+        try {
+          gain.gain.cancelScheduledValues(now);
+          gain.gain.setTargetAtTime(0.0001, now, fadeSec / 4);
+          src.stop(now + fadeSec + 0.05);
+        } catch (_) {}
+      });
+    },
+
+    // 重擊讓位：環境聲瞬間壓低再回升
+    _punchThrough(depth = 0.45, holdSec = 0.18) {
+      if (!this.battlefield || !this.fieldBus || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      this.fieldBus.gain.cancelScheduledValues(now);
+      this.fieldBus.gain.setTargetAtTime(1 - depth, now, 0.012);
+      this.fieldBus.gain.setTargetAtTime(1, now + holdSec, 0.16);
+    },
+
     // 將遊戲內各事件名稱映射至真實錄音取樣池與混音參數
     _resolveEvent(type) {
       switch (type) {
@@ -460,40 +589,41 @@
         case 'battleStart':
         case 'horn':
         case 'war_horn':
-          return { key: 'war_horn', layer: 'war_drum', gain: 0.88, rateJitter: 0.02, minGapMs: 250, panScale: 0.0, duck: true };
+          return { key: 'war_horn', layer: 'battle_cry', layerDelay: 0.85, layerGain: 0.8, gain: 0.95, rateJitter: 0.02, minGapMs: 250, panScale: 0.0, duck: true };
 
         case 'war_drum':
         case 'vanguard':
-          return { key: 'war_drum', layer: 'blade_clash_2', layerDelay: 0.08, layerGain: 0.55, gain: 0.84, rateJitter: 0.06, minGapMs: 65, panScale: 1.0 };
+          return { key: 'war_drum', gain: 0.95, punch: 0.3, rateJitter: 0.06, minGapMs: 180, panScale: 1.0 };
 
         case 'cavalry_charge':
         case 'cavalry':
-          return { key: 'cavalry_charge', layer: 'heavy_strike', layerDelay: 0.14, layerGain: 0.55, gain: 0.88, rateJitter: 0.06, minGapMs: 75, panScale: 1.0 };
+          return { key: 'cavalry_charge', gain: 1.0, punch: 0.25, rateJitter: 0.06, minGapMs: 75, panScale: 1.0 };
 
         case 'cavalry_hooves':
-          return { key: 'cavalry_hooves', gain: 0.72, rateJitter: 0.06, minGapMs: 70, panScale: 1.0 };
+          return { key: 'cavalry_hooves', gain: 0.85, rateJitter: 0.06, minGapMs: 70, panScale: 1.0 };
 
         case 'blade_clash':
         case 'metal_clash':
         case 'melee':
         case 'blade': {
-          this.bladeCursor = (this.bladeCursor + 1) % 4;
-          const variants = ['blade_clash_1', 'blade_clash_2', 'blade_clash_3', 'heavy_strike'];
-          return { key: variants[this.bladeCursor], gain: 0.85, rateJitter: 0.08, minGapMs: 42, panScale: 1.0 };
+          // 不連續重複同一段錄音
+          this.bladeCursor = (this.bladeCursor + 1 + Math.floor(Math.random() * 3)) % 5;
+          const variants = ['blade_clash_1', 'blade_clash_2', 'blade_clash_3', 'blade_clash_4', 'heavy_strike'];
+          return { key: variants[this.bladeCursor], gain: 0.95, rateJitter: 0.08, minGapMs: 90, panScale: 1.0 };
         }
 
         case 'heavy_strike':
         case 'heavy':
-          return { key: 'heavy_strike', gain: 0.92, rateJitter: 0.06, minGapMs: 55, panScale: 1.0 };
+          return { key: 'heavy_strike', gain: 1.0, punch: 0.6, rateJitter: 0.06, minGapMs: 130, panScale: 1.0 };
 
         case 'shield_block':
         case 'block':
-          return { key: 'shield_block', gain: 0.86, rateJitter: 0.06, minGapMs: 45, panScale: 1.0 };
+          return { key: 'shield_block', gain: 0.95, punch: 0.25, rateJitter: 0.06, minGapMs: 110, panScale: 1.0 };
 
         case 'arrow_volley':
         case 'arrow':
         case 'machinegun':
-          return { key: 'arrow_volley', gain: 0.86, rateJitter: 0.07, minGapMs: 60, panScale: 1.0 };
+          return { key: 'arrow_volley', gain: 0.72, rateJitter: 0.07, minGapMs: 170, panScale: 1.0 };
 
         case 'fire_attack':
         case 'fire':
@@ -501,7 +631,7 @@
         case 'missile':
         case 'explode':
         case 'torpedo':
-          return { key: 'fire_attack', gain: 0.88, rateJitter: 0.06, minGapMs: 75, panScale: 1.0 };
+          return { key: 'fire_attack', gain: 1.0, punch: 0.5, rateJitter: 0.06, minGapMs: 75, panScale: 1.0 };
 
         case 'strategy_gong':
         case 'strategy':
@@ -513,7 +643,14 @@
         case 'warlord_fall':
         case 'fall':
         case 'kill':
-          return { key: 'warlord_fall', gain: 0.95, rateJitter: 0.04, minGapMs: 90, panScale: 0.85 };
+          return { key: 'warlord_fall', layer: 'army_shout', layerDelay: 0.34, layerGain: 0.7, gain: 1.0, punch: 0.6, rateJitter: 0.04, minGapMs: 90, panScale: 0.85 };
+
+        case 'battle_cry':
+        case 'charge':
+          return { key: 'battle_cry', layer: 'war_horn', layerDelay: 0, layerGain: 0.6, gain: 1.0, rateJitter: 0.03, minGapMs: 900, panScale: 0.2 };
+
+        case 'army_shout':
+          return { key: 'army_shout', gain: 0.9, rateJitter: 0.07, minGapMs: 420, panScale: 0.8 };
 
         case 'victory':
         case 'win':
@@ -531,6 +668,7 @@
     _triggerBuffer(clipKey, { side = 'A', gain = 0.85, rateJitter = 0.05, delay = 0, panScale = 1.0, pan = null, distance = 0, spatial = false, finale = false }) {
       const buf = this.buffers[clipKey];
       if (!buf || !this.ctx) return false;
+      if (spatial && this.spatialSources.size >= MAX_SPATIAL_VOICES && gain < 0.7) return false;
 
       const now = this.ctx.currentTime + delay;
       const src = this.ctx.createBufferSource();
@@ -564,7 +702,9 @@
         g.connect(this.sfxBus);
       }
 
+      const voice = { gain: g, level: gJit, playing: true };
       src.onended = () => {
+        voice.playing = false;
         this.spatialSources.delete(src);
         this.finaleNodes.delete(src);
         src.disconnect();
@@ -573,7 +713,13 @@
         if (panner) panner.disconnect();
       };
       src.start(now);
-      if (spatial) this.spatialSources.add(src);
+      if (spatial) {
+        this.spatialSources.add(src);
+        // 同一種聲音再次出手時，前一聲的尾音快速退場，只留下清楚的起音
+        const previous = this.lastVoice[clipKey];
+        if (previous?.playing) previous.gain.gain.setTargetAtTime(previous.level * 0.12, now, 0.05);
+        this.lastVoice[clipKey] = voice;
+      }
       if (finale) this.finaleNodes.add(src);
       return true;
     },
@@ -617,6 +763,10 @@
     },
 
     _triggerCrowdCheerWave({ delay = 0, duration = 1.15, gain = 0.44, pan = 0, lowpassHz = 2600 } = {}) {
+      // 優先使用真人軍陣吶喊；尚未載入時才以合成聲浪替代
+      if (this.buffers.battle_cry && this._triggerBuffer('battle_cry', {
+        delay, pan, gain: Math.min(1, gain * 1.9), rateJitter: 0.09, distance: lowpassHz < 2000 ? 26 : 0, finale: true
+      })) return true;
       const noiseBuf = this._getCheerNoiseBuffer();
       if (!noiseBuf || !this.ctx || !this.sfxBus) return false;
       const t0 = this.ctx.currentTime + Math.max(0, delay);
@@ -697,6 +847,7 @@
       this.init();
       if (!this.ctx) return;
       this.stopFinale();
+      this.stopBattlefield(1.1);
 
       const scheduleClip = (key, opts) => {
         this._triggerBuffer(key, { ...opts, finale: true });
@@ -752,10 +903,10 @@
       const now = performance.now();
       if (now - (this.lastPlayAt[spec.key] || 0) < (spec.minGapMs || 40)) return;
       this.lastPlayAt[spec.key] = now;
-      return this._triggerBuffer(spec.key, {
-        side, distance, pan: Math.max(-1, Math.min(1, pan)), gain: Math.min(1, gain) * spec.gain,
-        rateJitter: spec.rateJitter, spatial: true
-      });
+      const voice = { side, distance, pan: Math.max(-1, Math.min(1, pan)), rateJitter: spec.rateJitter, spatial: true };
+      if (spec.punch && gain > 0.5) this._punchThrough(spec.punch);
+      if (spec.layer) this._triggerBuffer(spec.layer, { ...voice, gain: Math.min(1, gain) * spec.layerGain, delay: spec.layerDelay || 0 });
+      return this._triggerBuffer(spec.key, { ...voice, gain: Math.min(1, gain) * spec.gain });
     },
 
     play(type, side = 'A') {
@@ -771,6 +922,7 @@
         this.lastPlayAt[spec.key] = nowMs;
 
         if (spec.duck) this._duckBgm(0.10, 2.8);
+        if (spec.punch) this._punchThrough(spec.punch);
 
         const ok = this._triggerBuffer(spec.key, {
           side,
@@ -833,13 +985,19 @@
               side,
               distance: Math.max(0, spatialOpts.distance * 0.25),
               pan: Math.max(-1, Math.min(1, spatialOpts.pan)),
-              gain: Math.min(1, spatialOpts.gain ?? 0.92) * 0.86,
+              gain: Math.min(1, spatialOpts.gain ?? 0.92),
               rateJitter: 0.04,
               spatial: true
             }
-          : { side, gain: 0.86, rateJitter: 0.04, panScale: 0.75 };
+          : { side, gain: 1, rateJitter: 0.04, panScale: 0.75 };
 
+        this._punchThrough(0.6, 0.2);
         this._triggerBuffer(profile.impact, { ...baseOpts, delay: 0 });
+        // 無雙命中後全軍齊吼一聲
+        if (nowMs - (this.lastPlayAt.skill_shout || 0) > 1800) {
+          this.lastPlayAt.skill_shout = nowMs;
+          this._triggerBuffer('army_shout', { ...baseOpts, gain: 0.62, delay: 0.16 });
+        }
       } catch (e) { }
     }
   };
@@ -850,6 +1008,8 @@
     if (typeof document !== 'undefined') {
       document.addEventListener('DOMContentLoaded', () => {
         SoundEngine.syncBgmButton();
+        // 切到背景時戰鬥也會停住，環境聲一併靜音
+        document.addEventListener('visibilitychange', () => SoundEngine.setBattlefieldHidden(document.hidden));
         const bgmBtn = document.getElementById('btnBgm');
         if (bgmBtn) bgmBtn.addEventListener('click', () => SoundEngine.toggleBgm());
       });

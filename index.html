@@ -19,7 +19,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;900&family=Noto+Serif+TC:wght@600;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=7.16.0">
+<link rel="stylesheet" href="style.css?v=7.17.0">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="assets/icons/icon-192.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/apple-touch-icon.png">
@@ -205,7 +205,7 @@
   <div class="battle-top">
     <div class="battle-meta" id="battleMeta"></div>
     <div class="battle-ctl" id="battleCtl">
-      <button class="btn ghost sm" id="btnToggle3DView" type="button" aria-controls="battle3DWrapper" aria-expanded="true" title="切換 3D 沙盤與 2D 卡片視圖">切換至 2D</button>
+      <button class="btn ghost sm" id="btnToggle3DView" type="button" aria-pressed="false" title="本場固定使用 3D 畫面；點擊可設定下一場改用 2D 戰報">下一場改 2D</button>
       <button class="btn ghost sm" id="btnBattleIntel" type="button" aria-haspopup="dialog" aria-controls="battleIntelDialog">部隊／戰報</button>
       <button class="btn ghost sm" id="btnPause" title="暫停或繼續戰場推演">⏸ 暫停</button>
       <button class="btn ghost sm" id="btnSpeed">速度 ×1</button>
@@ -230,6 +230,7 @@
     <!-- 3D 古戰場推演沙盤 (Three.js WebGL Diorama) -->
   <div class="battle-3d-wrapper" id="battle3DWrapper">
     <div class="battle-3d-canvas-container" id="battle3DCanvas"></div>
+    <div class="battle-muster" id="battleMuster" role="status" hidden><b>整 軍 列 陣</b><i></i></div>
     <div class="battle-3d-overlay-hud">
       <span class="badge-3d-title" hidden>古戰場 · 實兵交鋒</span>
       <div class="battle-camera-controls" role="group" aria-label="戰場鏡頭">
@@ -1112,44 +1113,44 @@
 
 <div class="toast" id="toast" role="status"></div>
 
-<script defer src="js/historical-audit.js?v=7.16.0"></script>
-<script defer src="js/data.js?v=7.16.0"></script>
-<script defer src="js/musou-data.js?v=7.16.0"></script>
-<script defer src="js/ladder-data.js?v=7.16.0"></script>
-<script defer src="js/ladder.js?v=7.16.0"></script>
-<script defer src="js/engine.js?v=7.16.0"></script>
+<script defer src="js/historical-audit.js?v=7.17.0"></script>
+<script defer src="js/data.js?v=7.17.0"></script>
+<script defer src="js/musou-data.js?v=7.17.0"></script>
+<script defer src="js/ladder-data.js?v=7.17.0"></script>
+<script defer src="js/ladder.js?v=7.17.0"></script>
+<script defer src="js/engine.js?v=7.17.0"></script>
 <!-- Firebase 雲端多人錦標賽模組 (Compat SDK) -->
 <script defer src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
 <script defer src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script defer src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
-<script defer src="js/firebase-config.js?v=7.16.0"></script>
-<script defer src="js/firebase-tourney.js?v=7.16.0"></script>
-<script defer src="js/tournament.js?v=7.16.0"></script>
-<script defer src="js/online-pvp.js?v=7.16.0"></script>
-<script defer src="js/telemetry.js?v=7.16.0"></script>
-<script defer src="js/cloud-sync.js?v=7.16.0"></script>
-<script defer src="js/sound.js?v=7.16.0"></script>
-<script defer src="js/poster-help.js?v=7.16.0"></script>
-<script defer src="js/libs/three.min.js?v=7.16.0"></script>
-<script defer src="js/libs/GLTFLoader.js?v=7.16.0"></script>
-<script defer src="js/libs/SkeletonUtils.js?v=7.16.0"></script>
-<script defer src="js/libs/postprocessing/CopyShader.js?v=7.16.0"></script>
-<script defer src="js/libs/postprocessing/LuminosityHighPassShader.js?v=7.16.0"></script>
-<script defer src="js/libs/postprocessing/EffectComposer.js?v=7.16.0"></script>
-<script defer src="js/libs/postprocessing/RenderPass.js?v=7.16.0"></script>
-<script defer src="js/libs/postprocessing/ShaderPass.js?v=7.16.0"></script>
-<script defer src="js/libs/postprocessing/UnrealBloomPass.js?v=7.16.0"></script>
-<script defer src="js/battle-3d-textures.js?v=7.16.0"></script>
-<script defer src="js/battle-3d-models.js?v=7.16.0"></script>
-<script defer src="js/battle-figures.js?v=7.16.0"></script>
-<script defer src="js/musou-vfx.js?v=7.16.0"></script>
-<script defer src="js/musou-signatures-t5.js?v=7.16.0"></script>
-<script defer src="js/musou-signatures-t4.js?v=7.16.0"></script>
-<script defer src="js/musou-signatures-t13.js?v=7.16.0"></script>
-<script defer src="js/musou-cutin.js?v=7.16.0"></script>
-<script defer src="js/battle-3d.js?v=7.16.0"></script>
-<script defer src="js/result-analytics.js?v=7.16.0"></script>
-<script defer src="js/app.js?v=7.16.0"></script>
+<script defer src="js/firebase-config.js?v=7.17.0"></script>
+<script defer src="js/firebase-tourney.js?v=7.17.0"></script>
+<script defer src="js/tournament.js?v=7.17.0"></script>
+<script defer src="js/online-pvp.js?v=7.17.0"></script>
+<script defer src="js/telemetry.js?v=7.17.0"></script>
+<script defer src="js/cloud-sync.js?v=7.17.0"></script>
+<script defer src="js/sound.js?v=7.17.0"></script>
+<script defer src="js/poster-help.js?v=7.17.0"></script>
+<script defer src="js/libs/three.min.js?v=7.17.0"></script>
+<script defer src="js/libs/GLTFLoader.js?v=7.17.0"></script>
+<script defer src="js/libs/SkeletonUtils.js?v=7.17.0"></script>
+<script defer src="js/libs/postprocessing/CopyShader.js?v=7.17.0"></script>
+<script defer src="js/libs/postprocessing/LuminosityHighPassShader.js?v=7.17.0"></script>
+<script defer src="js/libs/postprocessing/EffectComposer.js?v=7.17.0"></script>
+<script defer src="js/libs/postprocessing/RenderPass.js?v=7.17.0"></script>
+<script defer src="js/libs/postprocessing/ShaderPass.js?v=7.17.0"></script>
+<script defer src="js/libs/postprocessing/UnrealBloomPass.js?v=7.17.0"></script>
+<script defer src="js/battle-3d-textures.js?v=7.17.0"></script>
+<script defer src="js/battle-3d-models.js?v=7.17.0"></script>
+<script defer src="js/battle-figures.js?v=7.17.0"></script>
+<script defer src="js/musou-vfx.js?v=7.17.0"></script>
+<script defer src="js/musou-signatures-t5.js?v=7.17.0"></script>
+<script defer src="js/musou-signatures-t4.js?v=7.17.0"></script>
+<script defer src="js/musou-signatures-t13.js?v=7.17.0"></script>
+<script defer src="js/musou-cutin.js?v=7.17.0"></script>
+<script defer src="js/battle-3d.js?v=7.17.0"></script>
+<script defer src="js/result-analytics.js?v=7.17.0"></script>
+<script defer src="js/app.js?v=7.17.0"></script>
 <script>
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   const hadController = Boolean(navigator.serviceWorker.controller);
@@ -1161,7 +1162,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     }
   });
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js?v=7.16.0').then(r => r.update()).catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=7.17.0').then(r => r.update()).catch(() => {});
   });
 }
 </script>

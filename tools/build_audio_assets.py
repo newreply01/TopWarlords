@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Download Commons audio & master all real recorded BGM + SFX MP3s into D:/TopWarlords/assets/audio/."""
+"""Download Commons audio & master all real recorded BGM + SFX MP3s into D:/TopWarlords/assets/audio/.
+
+戰場音效自 v7.17.0 起改由 build_battle_audio.py 製作，本檔產出的同名音效與 CREDITS.md 為舊版，請勿覆蓋。
+"""
 import os, sys, ssl, subprocess, urllib.request
 from pathlib import Path
 import imageio_ffmpeg

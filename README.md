@@ -128,7 +128,8 @@ TopWarlords/
 | :--- | :--- |
 | 任何 JS／CSS／HTML 變更 | `python tools/bump_version.py X.Y.Z` 同步全站版本號（Service Worker 快取以 `?v=` 嚴格比對），並在 [CHANGELOG.md](CHANGELOG.md) 新增該版紀錄 |
 | 修改 `js/data.js` 的武將資料 | `python tools/export_units.py` 重新產生 `all_warlords.json` 與 `tools/all_units.json` |
-| 刻意調整戰鬥數值或戰法 | `node tools/balance_guard.js` 確認平衡守門通過，再以 `node test/test_engine_golden.js --update` 更新固定種子快照 |
+| 刻意調整戰鬥數值、戰法或陣形 | `node tools/balance_guard.js` 確認平衡守門通過，再以 `node test/test_engine_golden.js --update` 更新固定種子快照 |
+| 調整版面樣式 | 依 `style.css` 檔尾「RWD 版面層」的分界修改（精簡 ≤1023px、桌機 ≥1024px），再以 `python test/test_full_gameplay.py` 檢查 13 種視窗尺寸 |
 | 新增或修改武將文字 | 以正史為準，不把演義情節寫成史實（兵器與日本傳說維持現狀） |
 
 Windows 執行 Python 工具時建議設定 `PYTHONIOENCODING=utf-8`。
@@ -142,9 +143,10 @@ node test/test_battle_figures.js      # 兵俑佈陣
 node test/test_spatial_audio.js       # 空間音效
 node test/test_engine_golden.js       # 240 場固定種子戰果快照
 node test/test_cloud_sync_privacy.js  # 雲端存檔隱私（不外洩 email）
+node test/test_tournament_round.js   # 單機錦標賽結算與戰史重播
 python tools/verify_integrity.py      # 資料完整性
 node tools/balance.js                 # 平衡報告
-node tools/balance_guard.js           # 平衡守門（勝率 44–56%、無數值倒掛）
+node tools/balance_guard.js           # 平衡守門（武將勝率 44–56%、無數值倒掛、陣形勝率）
 python test/test_warlords_engine.py   # Playwright：引擎
 python test/test_armory.py            # Playwright：點將錄
 python test/test_pvp_integrity.py     # Playwright：線上對戰

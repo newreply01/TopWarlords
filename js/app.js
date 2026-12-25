@@ -89,7 +89,12 @@ const validFormationIds = new Set(BATTLE_FORMATION_DEFS.map(formation => formati
 const normalizeFormations = values => normalizeArmyFormations(values);
 const savedFormations = normalizeFormations(LS.get('wl15_formations', []));
 const normalizeTerrain = value => BATTLE_TERRAINS.some(terrain => terrain.id === value) ? value : 'plain';
-const savedTerrain = normalizeTerrain(LS.get('wl15_terrain', 'plain'));
+/* 陣形模式：true 全軍隨機、'each' 五軍隨機分陣、'smart' 智能分陣（開戰依實際地形配陣）、false 自訂。
+   舊版智能分陣只存成固定的五個陣形，讀檔時升級為會隨地形調整的 smart。 */
+const savedFormationMode = (() => {
+  const mode = LS.get('wl15_formation_random', true);
+  return mode === false && savedFormations.join() === 'spearhead,square,goose,crane,fishscale' ? 'smart' : mode;
+})();
 
 const state = {
   mode: 'quick',
@@ -98,8 +103,9 @@ const state = {
   deck: [null, null, null, null, null],
   formations: savedFormations.slice(),
   isWeatherRandom: true,
-  isFormationRandom: LS.get('wl15_formation_random', true),
-  terrain: savedTerrain,
+  isFormationRandom: savedFormationMode,
+  // 地形由天候決定（險峻峽谷＝山岳）；不讀舊版地形選單留下的 wl15_terrain，否則會永遠卡在山岳或森林
+  terrain: 'plain',
   active: 0,
   flexCat: { 3: 'naval', 4: 'support' },
   doctrine: savedDoctrine,
@@ -359,6 +365,8 @@ function setDoctrine(docId) {
 
 /* ---------- 工具 ---------- */
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// 與 style.css 的精簡版面分界一致 (手機、直放平板、橫放手機)
+const isCompactLayout = () => window.matchMedia('(max-width: 1023px)').matches;
 function toast(msg) { const t = $('#toast'); if (!t) return; t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2400); }
 window.toast = toast;
 function dateKey() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
@@ -737,6 +745,7 @@ function getWeatherBuffPills(ev) {
   if (m.artyDmg < 1) pills.push({ t: `火砲-${Math.round((1 - m.artyDmg) * 100)}%`, cls: 'debuff' });
   if (m.ewMult > 1) pills.push({ t: `謀略×${m.ewMult}`, cls: 'buff' });
   if (m.stealthAdd > 0) pills.push({ t: `全軍隱匿+${m.stealthAdd}`, cls: 'buff' });
+  if (isRoughTerrain(getBattleEnvironment(ev).terrain)) pills.push({ t: '⛰ 山岳地形', cls: 'neutral' });
   if (!pills.length) pills.push({ t: '無天候修正', cls: 'neutral' });
   return pills.map(p => `<span class="form-pill ${p.cls}">${p.t}</span>`).join('');
 }
@@ -816,6 +825,7 @@ function selectWeatherEvent(evId, contextMode) {
     renderMissionBar();
     updateTopHud();
     updateCardSelectionVisuals();
+    renderFormationEditor();
   }
 }
 
@@ -923,6 +933,7 @@ function formatWeatherBadge(ev) {
   return `<div class="mission-item weather-badge weather-pill" id="weatherPill" title="${esc(ev.name)}：${esc(ev.desc)}" data-desc="${esc(ev.name)}：${esc(ev.desc)}" role="button" tabindex="0">
     <span class="weather-icon">${ev.icon}</span>
     <b class="weather-name">${esc(ev.name)}</b>
+    ${isRoughTerrain(getBattleEnvironment(ev).terrain) ? '<span class="weather-terrain">山岳</span>' : ''}
   </div>`;
 }
 
@@ -953,7 +964,7 @@ function renderMissionBar() {
     return;
   } else if (state.buildSource === 'tournament') {
     h = `<span class="mission-tag" style="background:rgba(245,158,11,.18);color:var(--amber);border-color:rgba(245,158,11,.45);font-weight:800;font-size:13px">🥇 群雄爭霸 · 作戰陣容調配</span>
-      <div class="mission-item" style="background:rgba(255,255,255,.06);padding:4px 10px;border-radius:6px;border:1px solid var(--line2)">
+      <div class="mission-item mission-note" style="background:rgba(255,255,255,.06);padding:4px 10px;border-radius:6px;border:1px solid var(--line2)">
         <span style="font-size:13px;font-weight:700">⚡ 5 槽聯合作戰陣容（預算上限 $15）</span>
       </div>
       <div class="mission-actions" style="display:flex;gap:8px;margin-left:auto">
@@ -965,9 +976,9 @@ function renderMissionBar() {
   }
 
   const subTabsHtml = `<div class="drill-subtabs" id="drillSubTabs">
-    <button class="drill-subtab ${mode === 'quick' ? 'active' : ''}" data-submode="quick" title="標準 15 元平額作戰，支援隨機或指定 AI 教條與情報偵察">⚡ 快速交鋒</button>
-    <button class="drill-subtab ${mode === 'daily' ? 'active' : ''}" data-submode="daily" title="每日特選與超標 BOSS ($19~$25) 殘局破局挑戰">🎯 精選破局</button>
-    <button class="drill-subtab ${mode === 'sandbox' ? 'active' : ''}" data-submode="sandbox" title="300 場 Monte Carlo 數據推演與極端環境壓測">🧪 沙盒模擬</button>
+    <button class="drill-subtab ${mode === 'quick' ? 'active' : ''}" data-submode="quick" title="標準 15 元平額作戰，支援隨機或指定 AI 教條與情報偵察"><span class="tab-ic">⚡</span> 快速交鋒</button>
+    <button class="drill-subtab ${mode === 'daily' ? 'active' : ''}" data-submode="daily" title="每日特選與超標 BOSS ($19~$25) 殘局破局挑戰"><span class="tab-ic">🎯</span> 精選破局</button>
+    <button class="drill-subtab ${mode === 'sandbox' ? 'active' : ''}" data-submode="sandbox" title="300 場 Monte Carlo 數據推演與極端環境壓測"><span class="tab-ic">🧪</span> 沙盒模擬</button>
   </div>`;
 
   if (mode === 'quick') {
@@ -993,7 +1004,7 @@ function renderMissionBar() {
       h = `<span class="mission-tag bo3-mission-tag" style="background:${tagBg};color:${tagColor};border-color:${tagBorder};font-weight:800;display:inline-flex;align-items:center;gap:6px">🏆 BO${maxG} 系列賽已完結 <span style="opacity:0.4">▪</span> 最終比分 <b style="font-family:var(--head);font-size:15px;letter-spacing:1px">${b.winsA} : ${b.winsB}</b> <span style="opacity:0.4">▪</span> ${resultTag}</span>
         <div class="mission-actions" style="margin-left:auto;display:flex;gap:8px">
           <button class="btn sm" id="btnOpenBo3SeriesModal" style="font-weight:700;height:34px;font-size:12.5px" title="查看系列賽大獎盃結算戰報">📊 查看結算戰報</button>
-          <button class="btn amber sm" id="btnRestartBo3Series" style="font-weight:800;height:34px;font-size:13px;background:linear-gradient(135deg,var(--amber),#f59e0b);color:#111" title="結束當前系列賽，重啟新一輪對抗">🔄 重啟新一輪系列賽 ➔</button>
+          <button class="btn amber sm" id="btnRestartBo3Series" style="font-weight:800;height:34px;font-size:13px;background:linear-gradient(135deg,var(--amber),#f59e0b);color:#111" title="結束當前系列賽，重啟新一輪對抗">🔄 重啟新系列賽 ➔</button>
         </div>`;
       mb.innerHTML = h;
       updateRerollMarketButtonState();
@@ -1055,7 +1066,7 @@ function renderMissionBar() {
 
       h = `<span class="mission-tag bo3-mission-tag pvp-online-tag" style="background:rgba(56,189,248,.18);color:#38bdf8;border-color:rgba(56,189,248,.4);font-weight:700;display:inline-flex;align-items:center;gap:4px">🌐 BO${maxG}·${isFree ? '自由' : '鎖定'} <span style="opacity:0.4">▪</span> ${b.round}/${maxG}局</span>
         ${hostSettingsHtml}
-        ${formatWeatherBadge(state.event)}
+        ${formatWeatherBadge(getActiveBuildWeather())}
         <div class="mission-item pvp-score-box" style="background:rgba(255,255,255,.06);border-radius:6px;border:1px solid var(--line2)">
           <span class="pvp-score-val" style="font-family:var(--head);font-size:13.5px;font-weight:800;letter-spacing:.03em"><span class="pvp-score-lbl">比分：</span><b style="color:var(--cyan)">${b.winsA}</b> <span style="color:var(--muted)">-</span> <b style="color:var(--red)">${b.winsB}</b></span>
           <span class="muted pvp-opp-wrap">VS <b class="pvp-opp-name" title="${esc(oppDisplay)}">${esc(oppDisplay)}</b></span>
@@ -1071,7 +1082,7 @@ function renderMissionBar() {
       const bansHtml = (banAHtml || banBHtml) ? `<div class="mission-item bo3-bans-wrap" style="gap:4px">${banAHtml}${banBHtml}</div>` : '';
       const seriesRuleLabel = ` (${isFree ? '自由調撥' : '開戰鎖定'})`;
       const scoreBadge = `<span style="font-family:var(--head);font-weight:800;letter-spacing:.05em;color:var(--amber);margin-left:2px">${b.winsA} : ${b.winsB}</span>`;
-      h = `<span class="mission-tag bo3-mission-tag" style="background:rgba(255,179,64,.16);color:var(--amber);border-color:rgba(255,179,64,.4);font-weight:700;display:inline-flex;align-items:center;gap:4px">⚔️ BO${maxG}·${isFree ? '自由' : '鎖定'} <span style="opacity:0.4">▪</span> ${b.round}/${maxG}局 <span style="opacity:0.4">▪</span> ${scoreBadge}</span>
+      h = `<span class="mission-tag bo3-mission-tag" style="background:rgba(255,179,64,.16);color:var(--amber);border-color:rgba(255,179,64,.4);font-weight:700;display:inline-flex;align-items:center;gap:4px">⚔️ BO${maxG}·${isFree ? '自由' : '鎖定'} <span style="opacity:0.4">▪</span> ${b.round}/${maxG}局 <span class="tag-score"><span style="opacity:0.4">▪</span> ${scoreBadge}</span></span>
         ${settingsHtml}
         ${eventSelHtml}
         ${bansHtml}`;
@@ -1152,6 +1163,19 @@ function renderMobileCatNav() {
   }).join('');
 }
 
+/* 進行中錦標賽的本輪統一戰區；尚未開賽時回傳 null */
+function getTournamentTheater() {
+  const room = typeof FirebaseTourneyEngine !== 'undefined' ? FirebaseTourneyEngine.getCurrentRoom() : null;
+  const t = room || (typeof TournamentEngine !== 'undefined' ? TournamentEngine.getState() : null);
+  return (t && t.status === 'in_progress' && t.roundTheaters && t.roundTheaters[t.currentRound]) || null;
+}
+
+/* 玩家此刻看得到的戰場地形；天候隨機、尚未揭曉時回傳 null（避免提前洩漏） */
+function getKnownBattleTerrain() {
+  const ev = getActiveBuildWeather();
+  return ev ? getBattleEnvironment(ev, state.terrain).terrain : null;
+}
+
 /* ---------- 戰場環境修正即時解析 (5x5 矩陣微徽章與情報提示) ---------- */
 function getActiveBuildWeather() {
   if (state.buildSource === 'ladder') {
@@ -1168,8 +1192,10 @@ function getActiveBuildWeather() {
   if (state.mode === 'daily') {
     return state.event || null;
   }
+  if (state.isOnlinePvp) return (state.bo3 && state.bo3.nextEvent) || null; // 只認雙方一致的下一局預告；第 1 局開戰才揭曉
+  if (state.buildSource === 'tournament') return getTournamentTheater();
   if (state.mode === 'quick' || state.mode === 'bo3') {
-    if (state.isWeatherRandom && !state.isOnlinePvp) return null;
+    if (state.isWeatherRandom) return null;
     return state.event || null;
   }
   return state.event || null;
@@ -1249,7 +1275,7 @@ function getCandidateNewSynergies(u, targetSlot, currentDeck, currentSynIds, nee
   }
   const fourYiIds = (typeof FOUR_YI_ELIGIBLE_IDS !== 'undefined' ? FOUR_YI_ELIGIBLE_IDS : ['MENGHUO', 'MALONG', 'JIANGWEI', 'DENGAI', 'LIJING']);
   if (needsFourYiHint && fourYiIds.includes(u.id)) {
-    out.push({ id: 'fourYi', label: '四夷', title: '領軍解鎖「四夷」陣形（山岳／森林攻防 +50%）' });
+    out.push({ id: 'fourYi', label: '四夷', title: `領軍解鎖「四夷」陣形（山岳／森林攻防 +${getTerrainBonusPct('fourYi')}%）` });
   }
   return out;
 }
@@ -1366,9 +1392,12 @@ function renderMatrix() {
   const pickedUnitsAll = (state.deck || []).map(id => (id ? UNIT_MAP[id] : null)).filter(Boolean);
   const currentSynIds = new Set(typeof getDeckSynergies === 'function' ? getDeckSynergies(pickedUnitsAll).map(s => s.id) : []);
   const fourYiIds = (typeof FOUR_YI_ELIGIBLE_IDS !== 'undefined' ? FOUR_YI_ELIGIBLE_IDS : ['MENGHUO', 'MALONG', 'JIANGWEI', 'DENGAI', 'LIJING']);
-  const hasFourYiLeader = pickedUnitsAll.some(x => fourYiIds.includes(x.id));
-  const needsFourYiHint = !hasFourYiLeader && ((Array.isArray(state.formations) && state.formations.includes('fourYi')) || state.terrain === 'mountain' || state.terrain === 'forest');
-  const normFormations = normalizeArmyFormations(state.formations, state.deck);
+  const deckHasFourYi = pickedUnitsAll.some(x => fourYiIds.includes(x.id));
+  const knownTerrain = getKnownBattleTerrain();
+  const needsFourYiHint = !deckHasFourYi && ((Array.isArray(state.formations) && state.formations.includes('fourYi')) || isRoughTerrain(knownTerrain));
+  const normFormations = getDisplayedFormations();
+  const isRandForm = isRandomFormationMode();
+  const isSmartForm = state.isFormationRandom === 'smart';
   const availForms = getEligibleFormations(state.deck);
   const formationEditingLocked = state.isOnlinePvp && state.pvpMyReady;
 
@@ -1382,8 +1411,7 @@ function renderMatrix() {
     const slotIdx = CAT_TO_SLOT[cat];
     const slotFormId = normFormations[slotIdx] || 'fishscale';
     const slotForm = getBattleFormation(slotFormId);
-    const isRandForm = Boolean(state.isFormationRandom);
-    const recList = SLOT_RECOMMENDED_FORMATIONS[cat] || [];
+    const recList = getSlotFormationPicks(slotIdx, state.deck, knownTerrain || 'plain');
     const isSlotPopoverOpen = openCatFormationSlot === slotIdx && !formationEditingLocked;
 
     // 取得當前兵種隨機抽出的 5 筆名將選項
@@ -1485,7 +1513,7 @@ function renderMatrix() {
       <div class="cat-head">
         <div class="cat-title">${ICON[cat]} <span>${CATS[cat].label}</span></div>
         <div class="cat-head-actions">
-          <button type="button" class="cat-form-btn${isRandForm ? ' is-rand' : ''}${isSlotPopoverOpen ? ' is-open' : ''}" data-cat-form-toggle="${slotIdx}" aria-expanded="${isSlotPopoverOpen ? 'true' : 'false'}" ${formationEditingLocked ? 'disabled' : ''} title="點擊單獨設定【${CATS[cat].label}】出征陣型（目前：${isRandForm ? '隨機' : esc(slotForm.name)}陣）">
+          <button type="button" class="cat-form-btn${isRandForm ? ' is-rand' : ''}${isSlotPopoverOpen ? ' is-open' : ''}" data-cat-form-toggle="${slotIdx}" aria-expanded="${isSlotPopoverOpen ? 'true' : 'false'}" ${formationEditingLocked ? 'disabled' : ''} title="點擊單獨設定【${CATS[cat].label}】出征陣型（目前：${isRandForm ? '隨機' : esc(slotForm.name)}陣${isSmartForm ? '，智能分陣會依實際地形調整' : ''}）">
             <span class="cat-form-svg" aria-hidden="true">${isRandForm ? '🎲' : getFormationSvg(slotForm.id)}</span>
             <span class="cat-form-name">${isRandForm ? '隨機' : esc(slotForm.name)}陣</span>
             <span class="cat-form-caret" aria-hidden="true">▾</span>
@@ -1563,7 +1591,7 @@ function renderUnitCommonMeta(u, envMod, { compact = false } = {}) {
 const tooltip = $('#unitTooltip');
 function showTooltip(u, x, y) {
   if (!u || !tooltip) return;
-  if (window.innerWidth <= 768 || (window.matchMedia && window.matchMedia('(hover: none), (pointer: coarse)').matches)) {
+  if (isCompactLayout() || window.matchMedia('(hover: none), (pointer: coarse)').matches) {
     hideTooltip();
     return;
   }
@@ -1675,14 +1703,28 @@ function getFormationSvg(id) {
   return FORMATION_SVGS[id] || FORMATION_SVGS.fishscale;
 }
 
-const SLOT_RECOMMENDED_FORMATIONS = {
-  air: ['spearhead', 'cone'],
-  armor: ['square', 'fishscale'],
-  air_defense: ['goose', 'crane'],
-  naval: ['crane', 'longsnake', 'fourYi'],
-  support: ['fishscale', 'square']
-};
 let openCatFormationSlot = null;
+
+/* 下拉選單展開後收進可視範圍：右側超出就左移，下方超出就限高並改為內部捲動 */
+function fitMenuToViewport(menu) {
+  ['left', 'max-height', 'overflow-y'].forEach(prop => menu.style.removeProperty(prop));
+  const rect = menu.getBoundingClientRect();
+  const overRight = rect.right - (document.documentElement.clientWidth - 8);
+  if (overRight > 0) menu.style.setProperty('left', `${menu.offsetLeft - overRight}px`, 'important');
+  if (rect.bottom > window.innerHeight - 8) {
+    menu.style.setProperty('max-height', `${Math.max(180, window.innerHeight - rect.top - 8)}px`, 'important');
+    menu.style.setProperty('overflow-y', 'auto', 'important');
+  }
+}
+
+/* 陣形的山林攻防加成（%），供說明文字使用，數值一律取自引擎定義 */
+function getTerrainBonusPct(id) {
+  return Math.round(((getBattleFormation(id).terrainMultiplier || 1) - 1) * 100);
+}
+
+function isRandomFormationMode() {
+  return state.isFormationRandom === true || state.isFormationRandom === 'each';
+}
 
 function getFormationBuffPills(f) {
   const pills = [];
@@ -1694,8 +1736,9 @@ function getFormationBuffPills(f) {
   else if (f.hit < 0) pills.push({ t: `命中-${Math.round(-f.hit * 100)}%`, cls: 'debuff' });
   if (f.tacticChance > 0) pills.push({ t: `戰法+${Math.round(f.tacticChance * 100)}%`, cls: 'buff' });
   else pills.push({ t: '無戰法', cls: 'debuff' });
-  if (f.terrainMultiplier > 1) pills.push({ t: `山林+${Math.round((f.terrainMultiplier - 1) * 100)}%`, cls: 'buff' });
-  if (f.mobility > 1) pills.push({ t: `機動+${Math.round((f.mobility - 1) * 100)}%`, cls: 'buff' });
+  if (f.terrainMultiplier > 1) pills.push({ t: `山林+${getTerrainBonusPct(f.id)}%`, cls: 'buff' });
+  if (f.supplyCut) pills.push({ t: `每隊截糧-${Math.round(f.supplyCut * 100)}%`, cls: 'buff' });
+  if (f.rearShot > 1) pills.push({ t: `神射狙後+${Math.round((f.rearShot - 1) * 100)}%`, cls: 'buff' });
   if (f.duelImmune) pills.push({ t: '免單挑', cls: 'buff' });
   if (f.canCapture === false) pills.push({ t: '不俘將', cls: 'debuff' });
   return pills.map(p => `<span class="form-pill ${p.cls}">${p.t}</span>`).join('');
@@ -1707,25 +1750,34 @@ function getEligibleFormations(deck = state.deck) {
   );
 }
 
-function getBattleActiveFormations(deck = state.deck) {
-  if (state.isFormationRandom === 'each') {
-    const pool = getEligibleFormations(deck);
-    const cats = ['air', 'armor', 'air_defense', 'naval', 'support'];
-    return cats.map((cat, idx) => {
-      const unitId = Array.isArray(deck) ? deck[idx] : null;
-      const u = unitId ? UNIT_MAP[unitId] : null;
-      const unitCat = u ? u.cat : cat;
-      const rec = (SLOT_RECOMMENDED_FORMATIONS[unitCat] || []).filter(id => pool.some(option => option.id === id));
-      const candidates = rec.length ? rec : pool.map(option => option.id);
-      return pick(candidates.length ? candidates : ['fishscale']);
-    });
-  }
-  if (state.isFormationRandom) {
-    const pool = getEligibleFormations(deck);
-    const chosen = pick(pool.length ? pool : BATTLE_FORMATION_DEFS);
-    return Array(5).fill(chosen.id);
-  }
+/* 編組畫面顯示的五軍陣形：智能分陣依目前已知地形（未揭曉時以平原）推算，其餘為玩家自訂 */
+function getDisplayedFormations() {
+  return state.isFormationRandom === 'smart'
+    ? getSmartFormationsForDeck(state.deck, getKnownBattleTerrain() || 'plain')
+    : normalizeArmyFormations(state.formations, state.deck);
+}
+
+/* 開戰時實際採用的五軍陣形。智能與隨機模式在此才依真正的戰場地形決定，與 AI 取得相同資訊 */
+function getBattleActiveFormations(deck, terrain) {
+  const mode = state.isFormationRandom;
+  if (mode === 'smart') return getSmartFormationsForDeck(deck, terrain);
+  if (mode === 'each') return Array.from({ length: 5 }, (_, i) => pick(getSlotFormationPicks(i, deck, terrain)));
+  if (mode) return Array(5).fill(pick(getUniformFormationPool(deck, terrain)));
   return normalizeArmyFormations(state.formations, deck);
+}
+
+/* 陣形選單頂端的地形說明 */
+function getTerrainNoteHtml() {
+  const ev = getActiveBuildWeather();
+  const bonus = getTerrainBonusPct('longsnake');
+  if (!ev) {
+    return `<b>🎲 戰場未揭曉</b><span>險峻峽谷屬山岳，其餘為平原。智能分陣與隨機陣型會在開戰時依實際地形配陣；自訂陣形固定不變。</span>`;
+  }
+  const terrain = getBattleEnvironment(ev, state.terrain).terrain;
+  const name = BATTLE_TERRAINS.find(item => item.id === terrain).name;
+  return isRoughTerrain(terrain)
+    ? `<b>⛰ ${esc(ev.name)} · ${name}</b><span>長蛇、四夷攻防 +${bonus}%，敵軍也會改列此陣。</span>`
+    : `<b>${ev.icon} ${esc(ev.name)} · ${name}</b><span>無地形加成；長蛇、四夷在此略弱。</span>`;
 }
 
 function renderFormationEditor() {
@@ -1735,23 +1787,22 @@ function renderFormationEditor() {
   const button = $('#btnOpenFormation');
   if (!menu || !summary || !button) return;
 
-  const selectedIds = normalizeArmyFormations(state.formations, state.deck);
-  if (selectedIds.some((id, i) => id !== state.formations[i])) {
-    state.formations = selectedIds;
+  const customIds = normalizeArmyFormations(state.formations, state.deck);
+  if (customIds.some((id, i) => id !== state.formations[i])) {
+    state.formations = customIds;
     syncActiveDeck();
   }
+  const selectedIds = getDisplayedFormations();
+  const knownTerrain = getKnownBattleTerrain();
   const formationEditingLocked = state.isOnlinePvp && state.pvpMyReady;
   const randMode = state.isFormationRandom;
   const isRandomEach = randMode === 'each';
-  const isRandomAll = Boolean(randMode) && !isRandomEach;
-  const isRandom = Boolean(randMode);
-  const isUniform = new Set(selectedIds).size === 1;
+  const isSmart = randMode === 'smart';
+  const isRandom = isRandomFormationMode();
+  const isRandomAll = isRandom && !isRandomEach;
+  const isUniform = !isSmart && new Set(selectedIds).size === 1;
   const activeId = selectedIds[0];
   const activeFormation = getBattleFormation(activeId);
-  const smartIds = typeof getSmartFormationsForDeck === 'function'
-    ? getSmartFormationsForDeck(state.deck, state.terrain)
-    : ['spearhead', 'square', 'goose', 'crane', 'fishscale'];
-  const isSmartMatch = !isRandom && smartIds.every((id, i) => selectedIds[i] === id);
   const slotCats = ['air', 'armor', 'air_defense', 'naval', 'support'];
   const slotShortNames = { air: '突騎', armor: '重甲', air_defense: '神射', naval: '先登', support: '軍師' };
 
@@ -1761,6 +1812,9 @@ function renderFormationEditor() {
   } else if (isRandomAll) {
     summary.textContent = '隨機陣型';
     if (svgIcon) svgIcon.innerHTML = '🎲';
+  } else if (isSmart) {
+    summary.textContent = '智能分陣';
+    if (svgIcon) svgIcon.innerHTML = '⚡';
   } else if (isUniform) {
     summary.textContent = activeFormation.name;
     if (svgIcon) svgIcon.innerHTML = getFormationSvg(activeId);
@@ -1769,26 +1823,30 @@ function renderFormationEditor() {
     if (svgIcon) svgIcon.innerHTML = '⚡';
   }
 
+  const slotList = selectedIds.map((id, i) => `${slotShortNames[slotCats[i]]}-${getBattleFormation(id).name}`).join(' / ');
   button.disabled = formationEditingLocked;
   button.title = formationEditingLocked
     ? '陣容已鎖定，本局陣形已提交'
     : isRandomEach
-      ? '五軍分抽：開戰依各兵種推薦陣型各自隨機抽選'
+      ? '五軍分抽：開戰依兵種與實際地形的推薦陣型各自隨機抽選'
       : isRandomAll
-        ? '隨機陣型：開戰自動自可用陣型隨機抽選'
-        : isUniform
-          ? `出征陣型：${activeFormation.name}（${activeFormation.desc}）`
-          : `五軍分陣：${selectedIds.map((id, i) => `${slotShortNames[slotCats[i]]}-${getBattleFormation(id).name}`).join(' / ')}`;
+        ? '隨機陣型：開戰依實際地形，自適合的陣型隨機抽選'
+        : isSmart
+          ? `智能分陣：開戰依兵種與實際地形配陣（${knownTerrain ? '本場' : '平原時'}：${slotList}）`
+          : isUniform
+            ? `出征陣型：${activeFormation.name}（${activeFormation.desc}）`
+            : `五軍分陣：${slotList}`;
 
   const availableFormations = getEligibleFormations(state.deck);
 
   menu.innerHTML = `
+    <div class="formation-terrain-note">${getTerrainNoteHtml()}</div>
     <div class="formation-preset-bar">
-      <button type="button" class="formation-preset-btn ${isSmartMatch ? 'active' : ''}" data-val="smart" ${formationEditingLocked ? 'disabled' : ''} title="一鍵為騎、盾、弓、鋒、謀五槽位配置最適合兵種的獨立陣型">
+      <button type="button" class="formation-preset-btn ${isSmart ? 'active' : ''}" data-val="smart" ${formationEditingLocked ? 'disabled' : ''} title="開戰時依兵種與實際戰場地形，自動為五軍配置推薦陣型">
         <span>⚡ 依兵種智能分陣</span>
         <span class="form-pill buff">推薦</span>
       </button>
-      <button type="button" class="formation-preset-btn ${isRandomEach ? 'active' : ''}" data-val="random_each" ${formationEditingLocked ? 'disabled' : ''} title="開戰時五位名將各自依兵種適性隨機抽選陣型">
+      <button type="button" class="formation-preset-btn ${isRandomEach ? 'active' : ''}" data-val="random_each" ${formationEditingLocked ? 'disabled' : ''} title="開戰時五位名將各自依兵種與實際地形，自推薦陣型隨機抽選">
         <span>🎲 五軍隨機分陣</span>
       </button>
     </div>
@@ -1797,7 +1855,7 @@ function renderFormationEditor() {
       ${slotCats.map((cat, idx) => {
         const unitId = Array.isArray(state.deck) ? state.deck[idx] : null;
         const unit = unitId ? UNIT_MAP[unitId] : null;
-        const recSet = new Set(SLOT_RECOMMENDED_FORMATIONS[cat] || []);
+        const recSet = new Set(getSlotFormationPicks(idx, state.deck, knownTerrain || 'plain'));
         const currentSlotId = selectedIds[idx];
         return `<div class="formation-slot-row" style="--slot-c:${CATS[cat].color}">
           <div class="formation-slot-meta" title="${esc(unit ? unit.name : CATS[cat].label)}">
@@ -1808,7 +1866,7 @@ function renderFormationEditor() {
             ${availableFormations.map(option => {
               const isSlotActive = !isRandom && currentSlotId === option.id;
               const isRec = recSet.has(option.id);
-              return `<button type="button" class="formation-slot-chip ${isSlotActive ? 'active' : ''} ${isRec ? 'is-rec' : ''}" data-slot-idx="${idx}" data-slot-val="${option.id}" ${formationEditingLocked ? 'disabled' : ''} title="${esc(option.name)}陣${isRec ? '（★兵種推薦）' : ''}：${esc(option.desc)}">
+              return `<button type="button" class="formation-slot-chip ${isSlotActive ? 'active' : ''} ${isRec ? 'is-rec' : ''}" data-slot-idx="${idx}" data-slot-val="${option.id}" ${formationEditingLocked ? 'disabled' : ''} title="${esc(option.name)}陣${isRec ? '（★本兵種推薦）' : ''}：${esc(option.desc)}">
                 <span class="slot-chip-label">${esc(option.name)}</span>${isRec ? '<span class="slot-rec-star" aria-hidden="true">★</span>' : ''}
               </button>`;
             }).join('')}
@@ -1825,7 +1883,7 @@ function renderFormationEditor() {
             <span class="formation-opt-name">全軍隨機陣型</span>
             <span class="formation-opt-pills"><span class="form-pill buff">開戰自動抽選</span></span>
           </span>
-          <span class="formation-opt-desc">每場開戰為全軍隨機選用最適合的統一出征陣型。</span>
+          <span class="formation-opt-desc">每場開戰依實際地形，自適合的陣型中隨機抽一種供全軍使用。</span>
         </span>
       </button>
       ${availableFormations.map(option => {
@@ -1949,7 +2007,10 @@ function renderCommandDeck() {
       const bondsHtml = bonds.map(b =>
         `<span class="bond-pill" data-syn-tip="${esc(`【${b.icon} ${b.name} · 史實羈絆】${b.desc}`)}" title="${esc(b.desc)}">${b.icon} ${esc(b.name)}</span>`
       ).join('');
-      return `<div class="indicators-dock-wrap">${indicatorsHtml}${ewHtml}${bondsHtml}</div>`;
+      // 寬度不足時以總數膠囊取代個別羈絆 (見 fitCommandDeck)，點擊仍可看到全部內容
+      const bondsTip = esc(bonds.map(b => `【${b.icon} ${b.name} · 史實羈絆】${b.desc}`).join('\n'));
+      const summaryHtml = bonds.length ? `<span class="bond-pill bond-summary" data-syn-tip="${bondsTip}" title="${bondsTip}">🔗 羈絆 ${bonds.length}</span>` : '';
+      return `<div class="indicators-dock-wrap">${indicatorsHtml}${ewHtml}${bondsHtml}${summaryHtml}</div>`;
     })();
 
     const sheetSyn = $('#sheetSynergyBox');
@@ -2023,7 +2084,7 @@ function renderCommandDeck() {
     if (isBo3Finished) {
       if (launchIcon) launchIcon.textContent = '🏆';
       const isWinner = state.bo3.winner === 'A' || state.bo3.winsA > state.bo3.winsB;
-      launchTitle.textContent = `🏆 系列賽已完結 (${state.bo3.winsA}-${state.bo3.winsB})`;
+      launchTitle.textContent = `系列賽已完結 (${state.bo3.winsA}-${state.bo3.winsB})`;
       launchSub.textContent = isWinner ? '榮獲冠軍 · 點擊查看戰報/重啟' : '點擊查看系列賽戰報 · 或重啟';
     } else if (state.isOnlinePvp && state.pvpMyReady) {
       if (launchIcon) launchIcon.textContent = state.pvpOpponentReady ? '⚡' : '⏳';
@@ -2041,21 +2102,21 @@ function renderCommandDeck() {
         const timeHint = (rem > 0) ? ` (⏱️ ${rem}s 逾時 AI 補位)` : '';
         if (launchIcon) launchIcon.textContent = state.pvpOpponentReady ? '⚡' : '🔒';
         launchTitle.textContent = state.pvpOpponentReady ? '對手已就緒！點擊鎖定出擊' : '鎖定陣容 (提交戰術)';
-        launchSub.textContent = (state.pvpOpponentReady ? '對手已在等待你！點擊立即開戰' : '點擊鎖定 5 槽陣容並發送給對手') + timeHint;
+        launchSub.textContent = (state.pvpOpponentReady ? '對手已在等待你！點擊立即開戰' : '點擊鎖定並送出陣容') + timeHint;
       } else if (state.buildSource === 'ladder') {
         if (state.ladderPendingTarget) {
           if (launchIcon) launchIcon.textContent = '⚔️';
           launchTitle.textContent = `保存並挑戰【${esc(state.ladderPendingTarget.name)}】！`;
-          launchSub.textContent = '自動同步為天梯防守並即刻出征 · 點擊開戰';
+          launchSub.textContent = '同步為天梯防守並出征 · 點擊開戰';
         } else {
           if (launchIcon) launchIcon.textContent = '🏆';
-          launchTitle.textContent = '保存編制 · 返回天梯出征';
-          launchSub.textContent = '自動同步為天梯防守與主力部隊 · 點擊保存';
+          launchTitle.textContent = '保存並返回天梯';
+          launchSub.textContent = '同步為天梯防守與主力 · 點擊保存';
         }
       } else if (state.buildSource === 'tournament') {
         if (launchIcon) launchIcon.textContent = '🥇';
-        launchTitle.textContent = '保存編制 · 返回淘汰錦標賽';
-        launchSub.textContent = '自動同步錦標賽主力陣容 · 點擊保存';
+        launchTitle.textContent = '保存並返回錦標賽';
+        launchSub.textContent = '自動同步主力陣容 · 點擊保存';
       } else if (state.mode === 'sandbox') {
         if (launchIcon) launchIcon.textContent = '⚡';
         launchTitle.textContent = '開始 300 場模擬';
@@ -2114,6 +2175,25 @@ function renderCommandDeck() {
       hintEl.className = 'deck-hint ready';
     }
   }
+  fitCommandDeck();
+}
+
+/* 桌機指揮列自適應：放不下時依序收合次要資訊，開戰按鈕在任何寬度都完整可見
+   bonds＝羈絆改顯示總數；labels＝隱藏分區小標與工具圖示；names＝未成陣的陣勢只留圖示 */
+const DECK_FIT_STEPS = ['', 'bonds', 'bonds labels', 'bonds labels names'];
+function fitCommandDeck() {
+  const deck = $('#commandDeck'), go = $('#btnGo');
+  if (!deck || !go || !$('#deckSynergyBar')?.offsetWidth) return; // 精簡版面沒有陣勢燈，由 CSS 排版
+  for (const step of DECK_FIT_STEPS) {
+    deck.dataset.fit = step;
+    const limit = deck.getBoundingClientRect().right - parseFloat(getComputedStyle(deck).paddingRight);
+    if (go.getBoundingClientRect().right <= limit + 1) break;
+  }
+}
+if (typeof ResizeObserver !== 'undefined') {
+  // 視窗縮放、切換畫面後重新顯示、字型載入完成都會改變這些區塊的尺寸
+  const deckFitObserver = new ResizeObserver(fitCommandDeck);
+  ['#commandDeck', '.deck-left', '.deck-mid', '.deck-right'].forEach(sel => { const el = $(sel); if (el) deckFitObserver.observe(el); });
 }
 
 function updateCloudSyncButtonState() {
@@ -2308,15 +2388,17 @@ document.addEventListener('click', event => {
     event.stopImmediatePropagation();
     if (formationEditingLocked) return;
     const slotIdx = Number(catFormSmart.dataset.catFormSmart);
-    const smart = typeof getSmartFormationsForDeck === 'function'
-      ? getSmartFormationsForDeck(state.deck, state.terrain)
-      : ['spearhead', 'square', 'goose', 'crane', 'fishscale'];
-    const base = normalizeArmyFormations(state.formations, state.deck);
-    base[slotIdx] = smart[slotIdx] || 'fishscale';
+    openCatFormationSlot = null;
+    if (state.isFormationRandom === 'smart') {
+      renderMatrix();
+      toast('⚡ 目前已是智能分陣，開戰會依兵種與實際地形自動配陣');
+      return;
+    }
+    const base = getDisplayedFormations();
+    base[slotIdx] = getSlotFormationPicks(slotIdx, state.deck, getKnownBattleTerrain() || 'plain')[0];
     state.isFormationRandom = false;
     LS.set('wl15_formation_random', false);
     state.formations = normalizeArmyFormations(base, state.deck);
-    openCatFormationSlot = null;
     syncActiveDeck();
     renderFormationEditor();
     renderMatrix();
@@ -2331,7 +2413,7 @@ document.addEventListener('click', event => {
     const slotIdx = Number(slotChoice.dataset.slotIdx);
     const val = slotChoice.dataset.slotVal;
     if (slotIdx >= 0 && slotIdx < 5 && validFormationIds.has(val)) {
-      const next = normalizeArmyFormations(state.formations, state.deck);
+      const next = getDisplayedFormations();
       next[slotIdx] = val;
       state.isFormationRandom = false;
       LS.set('wl15_formation_random', false);
@@ -2351,15 +2433,13 @@ document.addEventListener('click', event => {
     if (!formationEditingLocked) {
       const val = presetBtn.dataset.val;
       if (val === 'smart') {
-        state.isFormationRandom = false;
-        LS.set('wl15_formation_random', false);
-        state.formations = typeof getSmartFormationsForDeck === 'function'
-          ? getSmartFormationsForDeck(state.deck, state.terrain)
-          : ['spearhead', 'square', 'goose', 'crane', 'fishscale'];
+        state.isFormationRandom = 'smart';
+        LS.set('wl15_formation_random', 'smart');
+        state.formations = getDisplayedFormations();
         syncActiveDeck();
         renderFormationEditor();
         renderMatrix();
-        toast('⚡ 已為五軍依兵種套用專屬智能推薦陣型！');
+        toast('⚡ 已啟用智能分陣：開戰時依兵種與實際地形為五軍配陣');
       } else if (val === 'random_each') {
         state.isFormationRandom = 'each';
         LS.set('wl15_formation_random', 'each');
@@ -2384,6 +2464,7 @@ document.addEventListener('click', event => {
       if (willOpen) {
         renderFormationEditor();
         menu.removeAttribute('hidden');
+        fitMenuToViewport(menu);
         dropdown?.classList.add('open');
         openBtn.setAttribute('aria-expanded', 'true');
       } else {
@@ -2425,17 +2506,6 @@ document.addEventListener('click', event => {
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && openCatFormationSlot !== null) {
     openCatFormationSlot = null;
-    renderMatrix();
-  }
-});
-
-document.addEventListener('change', event => {
-  const formationEditingLocked = state.isOnlinePvp && state.pvpMyReady;
-  const terrainLockedByRoom = state.isOnlinePvp && !OnlinePvPEngine.isHostUser();
-  if (event.target.id === 'formationTerrain' && !formationEditingLocked && !terrainLockedByRoom) {
-    state.terrain = normalizeTerrain(event.target.value);
-    syncActiveDeck();
-    renderFormationEditor();
     renderMatrix();
   }
 });
@@ -2947,6 +3017,7 @@ $('#missionBar').addEventListener('click', e => {
       const isHidden = menu.hasAttribute('hidden');
       if (isHidden) {
         menu.removeAttribute('hidden');
+        fitMenuToViewport(menu);
         dropdown.classList.add('open');
         triggerBtn.setAttribute('aria-expanded', 'true');
       } else {
@@ -2982,6 +3053,7 @@ $('#missionBar').addEventListener('click', e => {
       const isHidden = menu.hasAttribute('hidden');
       if (isHidden) {
         menu.removeAttribute('hidden');
+        fitMenuToViewport(menu);
         dropdown.classList.add('open');
         triggerAiBtn.setAttribute('aria-expanded', 'true');
       } else {
@@ -3453,15 +3525,6 @@ function setMode(m) {
   document.querySelectorAll('.mode-btn').forEach(x => {
     const isAct = (x.dataset.mode === m) || ((x.dataset.mode === 'quick' || x.dataset.mode === 'practice') && (m === 'quick' || m === 'daily' || m === 'sandbox'));
     x.classList.toggle('active', isAct);
-    if (isAct && window.innerWidth <= 960) {
-      const modeTabsNav = document.getElementById('modeTabs');
-      if (modeTabsNav) {
-        const btnLeft = x.offsetLeft;
-        const btnWidth = x.offsetWidth;
-        const navWidth = modeTabsNav.clientWidth;
-        modeTabsNav.scrollTo({ left: btnLeft - (navWidth / 2) + (btnWidth / 2), behavior: 'smooth' });
-      }
-    }
   });
   window.scrollTo({ left: 0 });
   if (document.documentElement) document.documentElement.scrollLeft = 0;
@@ -4376,7 +4439,10 @@ function runSandbox() {
       docA: state.doctrine,
       docB: a.customDoc || null,
       seed: (baseSeed + k * 997) >>> 0,
-      event: eventTarget
+      event: eventTarget,
+      // 與實戰一致：雙方都依該場天候的實際地形布陣
+      formationsA: ev => getBattleActiveFormations(deck, getBattleEnvironment(ev, state.terrain).terrain),
+      formationsB: ev => getRecommendedFormations(enemyDeck, getBattleEnvironment(ev, state.terrain).terrain)
     });
 
     ['n', 'win', 'lose', 'draw', 'sumA', 'sumB'].forEach(f => {
@@ -4650,7 +4716,7 @@ function startBattle() {
   const seed = state.mode === 'daily' ? hashStr(dateKey() + deck.join('.') + state.doctrine) : (Math.random() * 4294967296) >>> 0;
   const battleTerrain = getBattleEnvironment(state.event, state.terrain).terrain;
   const enemyFormations = getRecommendedFormations(state.enemy, battleTerrain);
-  const activeFormations = getBattleActiveFormations(deck);
+  const activeFormations = getBattleActiveFormations(deck, battleTerrain);
   const res = resolveBattle(deck, state.enemy, {
     seed,
     event: state.event,
@@ -6236,7 +6302,9 @@ function handleBo3RoundEnd(res, opts = {}) {
 
   // 尚未結束，準備進入下一局
   const nextRound = bo3.round + 1;
-  const nextEvent = pick(EVENTS.filter(e => e.id !== res.ev.id));
+  const nextEventPool = EVENTS.filter(e => e.id !== res.ev.id);
+  // 線上對戰由本局共同種子推導，雙方預告的下一局天候才會一致
+  const nextEvent = state.isOnlinePvp ? nextEventPool[(res.seed >>> 0) % nextEventPool.length] : pick(nextEventPool);
   bo3.nextEvent = nextEvent;
 
   if (state.isOnlinePvp) {
@@ -7801,9 +7869,10 @@ OnlinePvPEngine.on('opponent_joined', ({ opponent, isHost }) => {
   toast(`⚡ 玩家【${opponent.flag || '🌐'} ${oppName}】(${opponent.uid}) 已成功連線進房！`);
 });
 
+/* 提交當下就把智能／隨機陣形定案；第 1 局戰場未揭曉時以平原推算，雙方資訊對等 */
 function getOnlinePvpLoadout() {
   return {
-    formations: normalizeFormations(state.formations),
+    formations: normalizeFormations(getBattleActiveFormations(state.deck, getKnownBattleTerrain() || 'plain')),
     terrain: normalizeTerrain(state.terrain)
   };
 }
@@ -8662,7 +8731,7 @@ function getTournamentPlayerProfile() {
     isAI: false,
     deck: state.deck.every(Boolean) ? state.deck.slice() : null,
     doctrine: state.doctrine || 'defense',
-    formations: normalizeFormations(state.formations),
+    formations: getDisplayedFormations(),
     terrain: normalizeTerrain(state.terrain)
   };
 }
@@ -9092,17 +9161,13 @@ function renderTourneyLobby(t, isOnline = false) {
     return;
   }
 
-  // 單人闖關大廳
-  $('#lobbyTotalCount').textContent = t.size;
-  if ($('#lobbyTotalCountShort')) $('#lobbyTotalCountShort').textContent = t.size;
+  // 單人闖關大廳（人數文字由下方依是否滿額整段改寫）
   const rawParticipants = Array.isArray(t.participants) ? t.participants : Object.values(t.participants || {});
   const participants = [];
   for (let i = 0; i < t.size; i++) {
     participants.push(rawParticipants[i] || null);
   }
   const filled = participants.filter(Boolean).length;
-  $('#lobbyFilledCount').textContent = filled;
-  if ($('#lobbyFilledCountShort')) $('#lobbyFilledCountShort').textContent = filled;
 
   const rosterDescEl = $('#soloRosterDesc');
   const rosterBarEl = $('#soloSlimRosterBar');
@@ -9451,12 +9516,17 @@ function applyBracketFitToViewport() {
     return 1;
   }
 
-  // 手機與窄螢幕 (<= 768px)：維持最小可讀字級縮放 (0.68x ~ 0.90x)，啟用觸控平移並自動聚焦至「我方作戰線」
-  if (window.innerWidth <= 768) {
+  // 精簡版面：維持最小可讀字級縮放 (0.68x ~ 0.92x)，啟用觸控平移並自動聚焦至「我方作戰線」
+  if (isCompactLayout()) {
     const mScale = Math.max(0.68, Math.min((vpW - 16) / natW, 0.92));
+    const visW = natW * mScale, innerW = vpW - 16;
     container.classList.remove('is-fitted');
     container.classList.add('is-mobile-pan');
     container.style.transform = `scale(${mScale.toFixed(4)})`;
+    // transform 不改變排版尺寸：用負邊距扣掉縮放差，捲動範圍才會停在最後一欄；畫布比視窗窄時置中
+    container.style.setProperty('--pan-ml', `${Math.max(0, Math.round((innerW - visW) / 2))}px`);
+    container.style.setProperty('--pan-mr', `${Math.round(visW - natW)}px`);
+    container.style.setProperty('--pan-mb', `${Math.round(natH * (mScale - 1))}px`);
     container.dataset.scale = String(mScale);
     container.style.visibility = 'visible';
     requestAnimationFrame(() => {
@@ -9465,7 +9535,7 @@ function applyBracketFitToViewport() {
         const cRect = container.getBoundingClientRect();
         const mRect = myCard.getBoundingClientRect();
         const targetLeft = (mRect.left - cRect.left) - (vpW - mRect.width) / 2;
-        viewport.scrollLeft = Math.max(0, targetLeft);
+        viewport.scrollLeft = Math.max(0, Math.min(targetLeft, visW - innerW));
       }
     });
     return mScale;
@@ -9474,7 +9544,7 @@ function applyBracketFitToViewport() {
   // 判斷是否為 32 強大型對抗樹 (每翼 8 場，縱向高度顯著)
   const isSize32 = container.classList.contains('bracket-size-32');
 
-  // 桌機與平板橫向 (> 768px)：
+  // 桌機 (≥ 1024px)：
   if (isSize32) {
     // 🎯 32 強專屬優化：解鎖垂直高度限制，寬度自適應適配並保底放大（0.82x ~ 1.08x），啟用滑鼠滾輪上下平滑捲動
     viewport.classList.add('is-scrollable-32');
@@ -9892,11 +9962,11 @@ function openTournamentSpectatorModal(matchId) {
   const teamBName = snap.teamB ? `${snap.teamB.flag} ${snap.teamB.name}` : '待定';
 
   card.innerHTML = `
-    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:12px">
-      <div style="font-family:var(--head);font-size:16px;font-weight:800;color:var(--amber)">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px">
+      <div style="font-family:var(--head);font-size:16px;font-weight:800;color:var(--amber);min-width:0">
         🏆 戰況情報所 · 場次 ${snap.matchId} (${reqWins === 3 ? 'BO5 五局三勝制' : (reqWins === 2 ? 'BO3 三局兩勝制' : 'BO1 單場淘汰')})
       </div>
-      <button class="btn ghost sm" id="btnTourneySpecClose">關閉 ✕</button>
+      <button class="btn ghost sm" id="btnTourneySpecClose" style="flex:none">關閉 ✕</button>
     </div>
 
     <!-- 對抗即時大比分面板 -->
@@ -9907,7 +9977,7 @@ function openTournamentSpectatorModal(matchId) {
         <span class="v-uid">${snap.teamA?.isMe ? '我方' : 'AI'}</span>
       </div>
       <div class="pvp-vs-badge">
-        <span style="font-size:24px;font-family:var(--mono);color:#fff">${snap.scoreA} : ${snap.scoreB}</span>
+        <span style="font-size:24px;font-family:var(--mono);color:var(--text)">${snap.scoreA} : ${snap.scoreB}</span>
         <div class="pvp-ping" style="color:${snap.status === 'finished' ? '#10b981' : '#f59e0b'}">
           ${snap.status === 'finished' ? '✔ 已完賽' : '⚡ 爭霸激戰中'}
         </div>
@@ -9926,15 +9996,15 @@ function openTournamentSpectatorModal(matchId) {
       <div style="display:flex;flex-direction:column;gap:10px">
         ${snap.history.map((h, i) => {
           const wName = h.winner === 'A' ? teamAName : teamBName;
-          return `<div class="panel" style="padding:10px 14px;background:rgba(255,255,255,.04);border:1px solid var(--line2);display:flex;justify-content:space-between;align-items:center">
+          return `<div class="panel" style="padding:10px 14px;background:rgba(255,255,255,.04);border:1px solid var(--line2);display:flex;justify-content:space-between;align-items:center;gap:10px">
             <div>
               <strong style="color:var(--cyan)">第 ${h.round} 局</strong> ｜
               戰場：${h.event?.icon || '🌐'} ${esc(h.event?.name || '標準戰區')} ｜
-              獲勝：<b style="color:${h.winner === 'A' ? '#38bdf8' : '#f87171'}">${wName}</b>
+              獲勝：<b style="color:${h.winner === 'A' ? 'var(--cyan)' : 'var(--red)'}">${wName}</b>
               <div class="muted" style="font-size:11px;margin-top:2px">積分 ${h.scoreA.toFixed(0)} : ${h.scoreB.toFixed(0)}</div>
             </div>
-            <button class="btn ghost sm btnReplayRound" data-match="${snap.matchId}" data-round-idx="${i}" style="font-size:11.5px">
-              🎬 播放戰鬥推演
+            <button class="btn ghost sm btnReplayRound" data-match="${snap.matchId}" data-round-idx="${i}" title="播放戰鬥推演" style="font-size:11.5px;flex:none;white-space:nowrap">
+              🎬 播放推演
             </button>
           </div>`;
         }).join('')}
@@ -10180,9 +10250,7 @@ function handleTournamentRoundEnd(res) {
     return;
   }
 
-  const seed = (Math.random() * 4294967296) >>> 0;
-  const eventObj = state.event || pick(EVENTS);
-  const out = TournamentEngine.submitPlayerRoundResult(myMatch.id, res, seed, eventObj);
+  const out = TournamentEngine.submitPlayerRoundResult(myMatch.id, res, res.seed, res.ev);
   // 小局結束後清空前一小局截止時間，待返回樹狀圖時重置為新一局的 60 秒準備時間
   myMatch.deadline = null;
   const t = TournamentEngine.getState();
@@ -10326,10 +10394,10 @@ function showTournamentChampionModal(championTeam) {
 
   card.innerHTML = `
     <div style="font-size:64px;line-height:1;animation:floatTrophy 2s ease-in-out infinite">🏆</div>
-    <h1 style="font-family:var(--head);font-size:26px;color:#fbbf24;margin:12px 0 4px;letter-spacing:0.08em">
+    <h1 style="font-family:var(--head);font-size:26px;color:var(--amber);margin:12px 0 4px;letter-spacing:0.08em">
       WORLD CHAMPION ${new Date().getFullYear()}
     </h1>
-    <h2 style="font-size:20px;color:#fff;margin:0 0 16px">
+    <h2 style="font-size:20px;color:var(--text);margin:0 0 16px">
       ${championTeam.flag} ${esc(championTeam.name)}
     </h2>
     <p class="muted" style="font-size:13.5px;max-width:440px;margin:0 auto 20px;line-height:1.6">
@@ -10497,7 +10565,7 @@ $('#btnTourneyStart')?.addEventListener('click', () => {
     toast(`⚠️ 參賽陣容尚未整備完畢（${errs[0]}），請先點選「隨機組隊」或前往軍火庫配置！`);
     return;
   }
-  TournamentEngine.start(state.deck, state.doctrine, state.formations, state.terrain);
+  TournamentEngine.start(state.deck, state.doctrine, getDisplayedFormations(), state.terrain);
   renderTournamentView();
   toast('🏆 世界盃淘汰錦標賽正式開賽！世足對抗樹已生成！');
 });
@@ -10657,7 +10725,9 @@ $('#tourneyActionBox')?.addEventListener('click', async e => {
         return aIsMe || bIsMe;
       });
       if (myMatch) {
-        await FirebaseTourneyEngine.submitMatchDeck(onlineRoom.id, myMatch.id, prof.uid, state.deck, state.doctrine, state.formations);
+        const theater = myMatch.event || getTournamentTheater();
+        const formations = getBattleActiveFormations(state.deck, getBattleEnvironment(theater, onlineRoom.battleTerrain).terrain);
+        await FirebaseTourneyEngine.submitMatchDeck(onlineRoom.id, myMatch.id, prof.uid, state.deck, state.doctrine, formations);
         toast('🎯 陣容已鎖定並提交雲端！等待對手出擊...');
         renderTournamentView();
       }
@@ -10841,13 +10911,17 @@ $('#tourneySpectatorModal')?.addEventListener('click', e => {
     const snap = TournamentEngine.getMatchSnapshot(matchId);
     if (!snap || !snap.history[rIdx]) return;
     const h = snap.history[rIdx];
-    const res = resolveBattle(h.deckA, h.deckB, {
+    const battleSide = (deck, doc, formations) => ({ deck, doc: doc || 'defense', formations: normalizeFormations(formations || getRecommendedFormations(deck, h.terrain || 'plain')) });
+    const sides = [battleSide(h.deckA, h.docA, h.formationsA), battleSide(h.deckB, h.docB, h.formationsB)];
+    // 玩家親自出戰時固定在推演 A 側；若賽程上屬於 teamB，須還原當時的左右順序才能原樣重播
+    if (h.swapped) sides.reverse();
+    const res = resolveBattle(sides[0].deck, sides[1].deck, {
       seed: h.seed,
       event: h.event,
-      docA: h.docA || 'defense',
-      docB: h.docB || 'defense',
-      formationsA: normalizeFormations(h.formationsA || getRecommendedFormations(h.deckA, h.terrain || 'plain')),
-      formationsB: normalizeFormations(h.formationsB || getRecommendedFormations(h.deckB, h.terrain || 'plain')),
+      docA: sides[0].doc,
+      docB: sides[1].doc,
+      formationsA: sides[0].formations,
+      formationsB: sides[1].formations,
       terrain: normalizeTerrain(h.terrain || 'plain')
     });
     $('#tourneySpectatorModal').hidden = true;
@@ -10976,7 +11050,6 @@ if (replayParam) {
       state.doctrine = docA || 'defense';
       state.enemyDoc = docB || 'defense';
       state.formations = formationsA.slice();
-      state.terrain = replayTerrain;
       const res = resolveBattle(deckA, deckB, {
         seed: Number(seedStr) >>> 0,
         event: evObj,

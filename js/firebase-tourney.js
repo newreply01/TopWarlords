@@ -430,7 +430,7 @@ const FirebaseTourneyEngine = (function () {
           } else {
             res = {
               winner: h.winner,
-              vp: { A: { total: h.scoreA || 100 }, B: { total: h.scoreB || 100 } }
+              vp: { A: { total: h.scoreA ?? 100 }, B: { total: h.scoreB ?? 100 } }
             };
           }
           emit('match_resolved', {
@@ -751,7 +751,7 @@ const FirebaseTourneyEngine = (function () {
     const cleanDeck = ensureArray(deck);
     const cleanDoc = doctrine || 'defense';
     const terrain = currentRoomData.battleTerrain || 'plain';
-    const cleanFormations = normalizeBattleFormations(formations, cleanDeck, terrain);
+    const cleanFormations = normalizeBattleFormations(formations, cleanDeck, getBattleEnvironment(match.event, terrain).terrain);
     const salt = generateSecureSalt();
     const commitHash = await computeCommitHashAsync(cleanDeck, cleanDoc, salt, cleanFormations, terrain);
     const subPayload = { deck: cleanDeck, doc: cleanDoc, formations: cleanFormations, terrain, salt, commitHash };
@@ -834,8 +834,10 @@ const FirebaseTourneyEngine = (function () {
     const battleTerrain = ['plain', 'mountain', 'forest'].includes(currentRoomData.battleTerrain)
       ? currentRoomData.battleTerrain
       : 'plain';
-    const formationsA = normalizeBattleFormations(subA.formations, deckA, battleTerrain);
-    const formationsB = normalizeBattleFormations(subB.formations, deckB, battleTerrain);
+    // 未提交陣形的一方（AI 或逾時）依本場天候的實際地形布陣
+    const fieldTerrain = getBattleEnvironment(eventObj, battleTerrain).terrain;
+    const formationsA = normalizeBattleFormations(subA.formations, deckA, fieldTerrain);
+    const formationsB = normalizeBattleFormations(subB.formations, deckB, fieldTerrain);
 
     let res = null;
     if (typeof resolveBattle === 'function') {
@@ -883,8 +885,8 @@ const FirebaseTourneyEngine = (function () {
         terrain: battleTerrain,
         seed,
         event: eventObj,
-        scoreA: res.vp?.A?.total || 100,
-        scoreB: res.vp?.B?.total || 100
+        scoreA: res.vp?.A?.total ?? 100,
+        scoreB: res.vp?.B?.total ?? 100
       };
       hist.push(newHistoryItem);
       curMatch.history = hist;

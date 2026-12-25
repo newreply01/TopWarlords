@@ -354,6 +354,14 @@ const TournamentEngine = (() => {
   }
 
   /**
+   * AI 依本輪戰區的實際地形布陣（險峻峽谷＝山岳），與玩家出戰時面對的 AI 相同
+   */
+  function getAIFormations(deck, eventObj, baseTerrain) {
+    if (typeof getRecommendedFormations !== 'function') return Array(5).fill('fishscale');
+    return getRecommendedFormations(deck, getBattleEnvironment(eventObj, baseTerrain).terrain);
+  }
+
+  /**
    * 自動推演當前輪次中「純 AI vs AI」的所有對決
    */
   function resolveCurrentRoundAIBattles() {
@@ -399,10 +407,10 @@ const TournamentEngine = (() => {
         ? tourney.lockedFormations.slice()
         : (Array.isArray(match.teamA.formations)
           ? match.teamA.formations.slice()
-          : (typeof getRecommendedFormations === 'function' ? getRecommendedFormations(deckA, battleTerrain) : Array(5).fill('fishscale')));
+          : getAIFormations(deckA, eventObj, battleTerrain));
       const formationsB = Array.isArray(match.teamB.formations)
         ? match.teamB.formations.slice()
-        : (typeof getRecommendedFormations === 'function' ? getRecommendedFormations(deckB, battleTerrain) : Array(5).fill('fishscale'));
+        : getAIFormations(deckB, eventObj, battleTerrain);
 
       let res = null;
       if (typeof resolveBattle === 'function') {
@@ -439,8 +447,8 @@ const TournamentEngine = (() => {
         terrain: battleTerrain,
         seed,
         event: eventObj,
-        scoreA: res.vp?.A?.total || 100,
-        scoreB: res.vp?.B?.total || 100
+        scoreA: res.vp?.A?.total ?? 100,
+        scoreB: res.vp?.B?.total ?? 100
       });
 
       // 多局制 BO3 / BO5 系列賽：小局間失利方進行戰術反制 (Ban 1~2 隻主力) 並替補換裝
@@ -508,25 +516,28 @@ const TournamentEngine = (() => {
     if (w === 'A') match.scoreA++;
     else match.scoreB++;
 
-    const histDeckA = playerIsMatchTeamA ? (singleRoundResult.deckA || match.teamA.deck) : (singleRoundResult.deckB || match.teamA.deck);
-    const histDeckB = playerIsMatchTeamA ? (singleRoundResult.deckB || match.teamB.deck) : (singleRoundResult.deckA || match.teamB.deck);
+    // 陣容、陣形與教條一律取自實際推演結果，重播才會與當時完全相同
+    const simA = playerIsMatchTeamA ? 'A' : 'B';
+    const simB = playerIsMatchTeamA ? 'B' : 'A';
+    const { final, docs, vp, mvp, terrain } = singleRoundResult;
 
     match.history.push({
       round: match.history.length + 1,
       winner: w,
-      deckA: histDeckA.slice(),
-      deckB: histDeckB.slice(),
-      docA: match.teamA.doctrine,
-      docB: match.teamB.doctrine,
-      formationsA,
-      formationsB,
-      terrain: battleTerrain,
+      swapped: !playerIsMatchTeamA,
+      deckA: final[simA].map(unit => unit.id),
+      deckB: final[simB].map(unit => unit.id),
+      docA: docs[simA],
+      docB: docs[simB],
+      formationsA: final[simA].map(unit => unit.formation),
+      formationsB: final[simB].map(unit => unit.formation),
+      terrain,
       seed,
       event: eventObj,
-      scoreA: singleRoundResult.vp?.A?.total || 100,
-      scoreB: singleRoundResult.vp?.B?.total || 100,
-      mvpA: singleRoundResult.mvp?.A,
-      mvpB: singleRoundResult.mvp?.B
+      scoreA: vp[simA].total,
+      scoreB: vp[simB].total,
+      mvpA: mvp[simA],
+      mvpB: mvp[simB]
     });
 
     const reqWins = getRequiredWinsForMatch(match);

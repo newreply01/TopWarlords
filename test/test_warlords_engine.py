@@ -385,8 +385,12 @@ try:
                 formationsB: neutralFormations,
                 terrain: 'mountain'
             });
-            if (mountainBattle.final.A[0].formationAttack !== 1.5 || mountainBattle.final.A[0].formationDefense !== 1.5) {
-                errs.push('長蛇山地攻防加成不是 1.5');
+            const longsnake = getBattleFormation('longsnake');
+            const fourYi = getBattleFormation('fourYi');
+            const fourYiRoughAttack = fourYi.attack * fourYi.terrainMultiplier;
+            if (mountainBattle.final.A[0].formationAttack !== longsnake.attack * longsnake.terrainMultiplier
+                || mountainBattle.final.A[0].formationDefense !== longsnake.terrainMultiplier) {
+                errs.push('長蛇山地攻防加成未套用');
             }
 
             const barbarianDeck = formationDeck.slice();
@@ -397,7 +401,7 @@ try:
                 formationsB: neutralFormations,
                 terrain: 'forest'
             });
-            if (fourYiBattle.final.A[3].formation !== 'fourYi' || fourYiBattle.final.A[3].formationAttack !== 1.5) {
+            if (fourYiBattle.final.A[3].formation !== 'fourYi' || fourYiBattle.final.A[3].formationAttack !== fourYiRoughAttack) {
                 errs.push('孟獲四夷森林加成未套用');
             }
             const fourYiMountain = resolveBattle(barbarianDeck, formationDeck, {
@@ -406,13 +410,25 @@ try:
                 formationsB: neutralFormations,
                 terrain: 'mountain'
             });
-            if (fourYiMountain.final.A[3].formationAttack !== 1.5) errs.push('孟獲四夷山岳加成未套用');
+            if (fourYiMountain.final.A[3].formationAttack !== fourYiRoughAttack) errs.push('孟獲四夷山岳加成未套用');
             if (fourYiBattle.final.A.some(unit => unit.formation !== 'fourYi' || unit.formationTacticChance !== 0.14)) errs.push('四夷未套用全軍');
             if (makeTeam(formationDeck, 'A', neutralFormations, 'plain').some(unit => unit.formationTacticChance !== 0.06)) errs.push('魚鱗基礎戰法率未提高');
             const mixedTeam = makeTeam(formationDeck, 'A', ['square', 'goose', 'cone', 'crane', 'longsnake'], 'plain');
             if (mixedTeam.map(u => u.formation).join(',') !== 'square,goose,cone,crane,longsnake') errs.push('個別武將陣形未正確保留');
             const smartAssigned = getSmartFormationsForDeck(formationDeck, 'plain');
-            if (smartAssigned.join(',') !== 'spearhead,square,goose,crane,fishscale') errs.push('依兵種智能配陣結果不符預期');
+            if (smartAssigned.join(',') !== 'cone,square,goose,spearhead,crane') errs.push('依兵種智能配陣結果不符預期');
+            // 推薦陣形必須對應該場天候的實際地形：只有山林才出現長蛇／四夷
+            for (const event of EVENTS) {
+                const { terrain } = getBattleEnvironment(event);
+                for (const [deck, roughId] of [[formationDeck, 'longsnake'], [barbarianDeck, 'fourYi']]) {
+                    const usesRough = ids => ids.some(id => ['longsnake', 'fourYi'].includes(id));
+                    const smart = getSmartFormationsForDeck(deck, terrain);
+                    const ai = getRecommendedFormations(deck, terrain);
+                    if (usesRough(smart) !== isRoughTerrain(terrain) || usesRough(ai) !== isRoughTerrain(terrain)) errs.push(`${event.name} 的推薦陣形與實際地形不符`);
+                    if (isRoughTerrain(terrain) && (!smart.includes(roughId) || ai[0] !== roughId)) errs.push(`${event.name} 未推薦 ${roughId}`);
+                    if (normalizeArmyFormations(smart, deck).join() !== smart.join()) errs.push(`${event.name} 的智能分陣含有不可用陣形`);
+                }
+            }
             if (new Set(getRecommendedFormations(barbarianDeck, 'forest')).size !== 1) errs.push('AI推薦仍混用陣形');
             if (getBattleEnvironment(EVENTS.find(event => event.id === 'strait'), 'plain').terrain !== 'mountain'
                 || getBattleEnvironment(EVENTS.find(event => event.id === 'urban'), 'forest').scene !== 'city'
@@ -471,7 +487,7 @@ try:
             const malongFourYi = resolveBattle(['HUO', 'BAIQI', 'MALONG', 'YISUNSIN', 'ZHUGELIANG'], formationDeck, {
                 seed: 12, formationsA: Array(5).fill('fourYi'), formationsB: neutralFormations, terrain: 'forest'
             });
-            if (malongFourYi.final.A[2].formation !== 'fourYi' || malongFourYi.final.A[2].formationAttack !== 1.5) {
+            if (malongFourYi.final.A[2].formation !== 'fourYi' || malongFourYi.final.A[2].formationAttack !== fourYiRoughAttack) {
                 errs.push('馬隆四夷陣解鎖或地形加成失敗');
             }
             if (getSkillAttackModifiers(skillAttacker('ZHANGLIAO'), skillAttacker('WEI'), 3).damage <= 1.2) {

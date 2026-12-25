@@ -37,7 +37,7 @@ function hashStr(s) {
 /* ---------- 古戰場環境（賽前公開，每場輪動，Meta 不會固化） ---------- */
 const EVENTS = [
   { id: 'plain',  icon: '🌾', name: '開闊曠野', desc: '平野利於大軍衝殺：重甲與突騎火力 +20%，先登奇兵伏擊 −25%。', mod: { armorDmg: 1.2, navalDmg: 0.75 } },
-  { id: 'strait', icon: '🏞️', name: '險峻峽谷', desc: '江河水網林地險阻：先登奇兵火力 +25%，中軍重甲火力 −15%。', mod: { navalDmg: 1.25, armorDmg: 0.85 } },
+  { id: 'strait', icon: '🏞️', name: '險峻峽谷', desc: '江河水網林地險阻：先登奇兵火力 +25%，中軍重甲火力 −15%；屬山岳地形，長蛇、四夷陣得地利。', mod: { navalDmg: 1.25, armorDmg: 0.85 } },
   { id: 'storm',  icon: '⛈', name: '暴雨雷暴', desc: '暴風驟雨視線昏暗：突騎與神射命中率 −15%，奇謀火計暗襲 −25%。', mod: { airHit: -0.15, droneDmg: 0.75 } },
   { id: 'urban',  icon: '🏯', name: '城下巷戰', desc: '城防隘口地狹：攻城火砲 −25%、重甲 −10%，忍軍死士奇襲 +30%。', mod: { artyDmg: 0.75, droneDmg: 1.3, armorDmg: 0.9 } },
   { id: 'em',     icon: '🌫', name: '大霧彌天', desc: '天地莫測：軍師謀略效果 ×1.6；全軍隱匿 +10。', mod: { ewMult: 1.6, stealthAdd: 10 } },
@@ -207,16 +207,26 @@ const DMG_SCALE = 1.0;
 
 const FOUR_YI_ELIGIBLE_IDS = ['MENGHUO', 'MALONG', 'JIANGWEI', 'DENGAI', 'LIJING'];
 
+/* 陣形數值。魚鱗是基準（武將定價以雙方皆魚鱗校準，請勿更動），其餘各陣以 tools/balance_guard.js 對魚鱗校準：
+   平地整軍同陣勝率約 50%（長蛇、四夷專精山林，平地略弱），山林中長蛇、四夷約 59～63%。
+   terrainMultiplier 只在山岳／森林生效；supplyCut 為每隊截糧削減的敵軍攻勢；rearShot 為神射狙擊後陣的傷害倍率。 */
 const BATTLE_FORMATION_DEFS = [
   { id: 'fishscale', name: '魚鱗', desc: '野戰均衡、攻守穩定，戰法發動率提高。', attack: 1, damageTaken: 1, hit: 0, tacticChance: 0.06, tacticDamage: 1.08, layout: 'line' },
-  { id: 'spearhead', name: '鋒矢', desc: '突擊高傷、戰法較易發動，但承受傷害增加。', attack: 1.12, damageTaken: 1.08, hit: 0.03, tacticChance: 0.12, tacticDamage: 1.2, layout: 'wedge' },
-  { id: 'square', name: '方圓', desc: '穩守持久，減少承受傷害；不易發動戰法。', attack: 0.9, damageTaken: 0.78, hit: -0.02, tacticChance: 0, tacticDamage: 1, layout: 'square', duelImmune: true },
-  { id: 'goose', name: '雁行', desc: '遠距火力與命中提升，但防禦較弱，無法俘虜敵將。', attack: 1.1, damageTaken: 1.12, hit: 0.04, tacticChance: 0.03, tacticDamage: 1.15, layout: 'staggered', ranged: true, canCapture: false },
-  { id: 'crane', name: '鶴翼', desc: '展開兩翼包抄，略增命中與攻勢。', attack: 1.05, damageTaken: 1, hit: 0.02, tacticChance: 0.04, tacticDamage: 1.15, layout: 'wings', occupation: true },
-  { id: 'longsnake', name: '長蛇', desc: '山地、森林中攻防能力提升 50%。', attack: 1, damageTaken: 1, hit: 0, tacticChance: 0.02, tacticDamage: 1.15, layout: 'column', terrainMultiplier: 1.5 },
-  { id: 'cone', name: '錐行', desc: '高速穿插；戰鬥力較弱且無法發動戰法。', attack: 0.78, damageTaken: 1.05, hit: -0.02, tacticChance: 0, tacticDamage: 1, layout: 'cone', mobility: 1.5 },
-  { id: 'fourYi', name: '四夷', desc: '由孟獲、馬隆、姜維、鄧艾或李靖領軍解鎖；全軍在山岳、森林中攻防提升 50%，容易發動戰法。', attack: 1, damageTaken: 1, hit: 0, tacticChance: 0.14, tacticDamage: 1.2, layout: 'wedge', terrainMultiplier: 1.5, eligibleUnitIds: FOUR_YI_ELIGIBLE_IDS }
+  { id: 'spearhead', name: '鋒矢', desc: '突擊高傷、戰法較易發動，但承受傷害增加。', attack: 1.08, damageTaken: 1.1, hit: 0.01, tacticChance: 0.12, tacticDamage: 1.2, layout: 'wedge' },
+  { id: 'square', name: '方圓', desc: '穩守持久，減少承受傷害；攻勢較弱且不發動戰法。', attack: 0.9, damageTaken: 0.88, hit: -0.01, tacticChance: 0, tacticDamage: 1, layout: 'square', duelImmune: true },
+  { id: 'goose', name: '雁行', desc: '遠距火力與命中提升，神射可越過前排狙擊敵軍後陣；但防禦較弱，無法俘虜敵將。', attack: 1.05, damageTaken: 1.12, hit: 0.02, tacticChance: 0.03, tacticDamage: 1.15, layout: 'staggered', ranged: true, rearShot: 1.3, canCapture: false },
+  { id: 'crane', name: '鶴翼', desc: '展開兩翼包抄並控制戰場，略增攻勢與命中；兵力分散，承傷略增。', attack: 1.03, damageTaken: 1.04, hit: 0.01, tacticChance: 0.04, tacticDamage: 1.15, layout: 'wings', occupation: true },
+  { id: 'longsnake', name: '長蛇', desc: '山岳、森林中攻防提升 10%；平地攻勢略弱。', attack: 0.97, damageTaken: 1, hit: 0, tacticChance: 0.02, tacticDamage: 1.15, layout: 'column', terrainMultiplier: 1.1 },
+  { id: 'cone', name: '錐行', desc: '高速穿插、承傷較低，每隊截斷糧道使敵軍攻勢再減 3%；自身攻勢較弱且不發動戰法。', attack: 0.84, damageTaken: 0.94, hit: 0, tacticChance: 0, tacticDamage: 1, layout: 'cone', mobility: 1.5, supplyCut: 0.03 },
+  { id: 'fourYi', name: '四夷', desc: '由孟獲、馬隆、姜維、鄧艾或李靖領軍解鎖；全軍在山岳、森林中攻防提升 10%，容易發動戰法。', attack: 0.97, damageTaken: 1, hit: 0, tacticChance: 0.14, tacticDamage: 1.2, layout: 'wedge', terrainMultiplier: 1.1, eligibleUnitIds: FOUR_YI_ELIGIBLE_IDS }
 ];
+
+/* 各槽位（突騎、重甲、神射、先登、軍師）的推薦陣形，第一項為首選；智能分陣、★ 標記與五軍隨機分陣共用此表。
+   前排較吃承傷、後排較吃攻擊，山林則由後三軍改列長蛇。陣容有四夷領袖時，長蛇自動升級為四夷。 */
+const SLOT_FORMATION_PICKS = {
+  open: [['cone', 'square'], ['square', 'cone'], ['goose', 'spearhead'], ['spearhead', 'cone'], ['crane', 'goose']],
+  rough: [['cone', 'longsnake'], ['square', 'longsnake'], ['longsnake', 'goose'], ['longsnake', 'spearhead'], ['longsnake', 'crane']]
+};
 
 const BATTLE_TERRAINS = [
   { id: 'plain', name: '平原' },
@@ -228,28 +238,37 @@ function getBattleFormation(id) {
   return BATTLE_FORMATION_DEFS.find(formation => formation.id === id) || BATTLE_FORMATION_DEFS[0];
 }
 
+function isRoughTerrain(terrain) {
+  return terrain === 'mountain' || terrain === 'forest';
+}
+
+function hasFourYiLeader(deck) {
+  return Array.isArray(deck) && deck.some(unit => FOUR_YI_ELIGIBLE_IDS.includes(unit));
+}
+
+/* AI 整軍陣形：平地魚鱗，山林長蛇（有四夷領袖則用四夷） */
 function getRecommendedFormations(deck, terrain = 'plain') {
-  const rough = terrain === 'mountain' || terrain === 'forest';
-  const id = rough && (deck || []).some(unit => FOUR_YI_ELIGIBLE_IDS.includes(unit)) ? 'fourYi'
-    : rough ? 'longsnake' : 'fishscale';
+  const id = !isRoughTerrain(terrain) ? 'fishscale' : hasFourYiLeader(deck) ? 'fourYi' : 'longsnake';
   return (deck || []).map(() => id);
 }
 
+/* 單一槽位在指定地形的推薦陣形（依優先順序） */
+function getSlotFormationPicks(slotIdx, deck, terrain = 'plain') {
+  const picks = (isRoughTerrain(terrain) ? SLOT_FORMATION_PICKS.rough : SLOT_FORMATION_PICKS.open)[slotIdx] || ['fishscale'];
+  return hasFourYiLeader(deck) ? picks.map(id => (id === 'longsnake' ? 'fourYi' : id)) : picks.slice();
+}
+
+/* 智能分陣：依兵種與「實際戰場地形」為五軍各取首選 */
 function getSmartFormationsForDeck(deck, terrain = 'plain') {
-  const rough = terrain === 'mountain' || terrain === 'forest';
-  const hasFourYi = Array.isArray(deck) && deck.some(unit => FOUR_YI_ELIGIBLE_IDS.includes(unit));
-  const defaults = [
-    'spearhead',
-    'square',
-    'goose',
-    rough ? (hasFourYi ? 'fourYi' : 'longsnake') : 'crane',
-    'fishscale'
-  ];
-  return Array.from({ length: 5 }, (_, i) => {
-    const unitId = Array.isArray(deck) ? deck[i] : null;
-    if (rough && hasFourYi && FOUR_YI_ELIGIBLE_IDS.includes(unitId)) return 'fourYi';
-    return defaults[i];
-  });
+  return Array.from({ length: 5 }, (_, i) => getSlotFormationPicks(i, deck, terrain)[0]);
+}
+
+/* 全軍同陣的隨機池：山林只抽得地利的陣形，平地則排除它們 */
+function getUniformFormationPool(deck, terrain = 'plain') {
+  const rough = isRoughTerrain(terrain);
+  return BATTLE_FORMATION_DEFS
+    .filter(formation => (formation.terrainMultiplier > 1) === rough && (!formation.eligibleUnitIds || hasFourYiLeader(deck)))
+    .map(formation => formation.id);
 }
 
 function normalizeArmyFormations(values, deck = null, fallback = 'fishscale') {
@@ -288,9 +307,7 @@ function makeTeam(ids, side, formationIds, terrain) {
       traits: [], roleFlags: [], hp: 120, atk: 60, def: 0, st: 0, ew: 0
     };
     const formation = getBattleFormation(armyFormations[i]);
-    const terrainMultiplier = ((formation.id === 'longsnake' || formation.id === 'fourYi') && (terrain === 'mountain' || terrain === 'forest'))
-      ? formation.terrainMultiplier
-      : 1;
+    const terrainMultiplier = isRoughTerrain(terrain) ? (formation.terrainMultiplier || 1) : 1;
     return {
       uid: `${id}-${side}${i}`, side, id, name: d.name, cat: d.cat, cost: d.cost, v: d.v,
       traits: d.traits || [], roleFlags: d.roleFlags || [], hpMax: d.hp, hp: d.hp, atk: d.atk, def: d.def,
@@ -309,6 +326,8 @@ function makeTeam(ids, side, formationIds, terrain) {
       formationLayout: formation.layout,
       formationMobility: formation.mobility || 1,
       formationRanged: Boolean(formation.ranged),
+      formationRearShot: formation.rearShot || 1,
+      formationSupplyCut: formation.supplyCut || 0,
       formationOccupation: Boolean(formation.occupation || formation.id === 'cone'),
       formationDuelImmune: Boolean(formation.duelImmune),
       formationCanCapture: formation.canCapture !== false,
@@ -1130,16 +1149,18 @@ function resolveBattle(deckA, deckB, opts) {
         const spot = (myAlive.some(x => x.traits.includes('SPOT')) || hasIdleAbmRadar) ? 1.15 : 1;
         const abmTrackBonus = hasIdleAbmRadar ? 0.04 : 0;
         const ciws = alive(e, x => x.traits.includes('CIWS')).length > 0;
-        if (r === 1 && myAlive.some(unit => unit.formation === 'cone') && !S[e].supplyCut) {
-          S[e].atkAll = (typeof S[e].atkAll === 'number' ? S[e].atkAll : 1) * 0.92;
-          S[e].supplyCut = true;
+        // 錐行截糧：依存活進入白刃戰的錐行隊數累加，單隊混搭不會獲得全額效果
+        const raiders = r === 1 ? myAlive.filter(unit => unit.formationSupplyCut > 0) : [];
+        if (raiders.length) {
+          const cut = raiders.reduce((sum, unit) => sum + unit.formationSupplyCut, 0);
+          S[e].atkAll = (S[e].atkAll || 1) * (1 - cut);
           prefixLines.push({
             side: s,
             kind: 'info',
             brevity: '截斷糧道',
-            text: `${s === 'A' ? '我軍' : '敵軍'}錐行部隊高速穿插敵後，截斷糧道！敵軍全軍攻勢減弱 8%。`
+            text: `${s === 'A' ? '我軍' : '敵軍'} ${raiders.length} 隊錐行高速穿插，截斷糧道！${s === 'A' ? '敵軍' : '我軍'}全軍攻勢減弱 ${Math.round(cut * 100)}%。`
           });
-          addKey(3, `${s === 'A' ? '我軍' : '敵軍'}錐行部隊截斷敵軍糧道，削弱其持續作戰能力`, s);
+          addKey(3, `${s === 'A' ? '我軍' : '敵軍'}錐行部隊截斷${s === 'A' ? '敵軍' : '我軍'}糧道，削弱其持續作戰能力`, s);
         }
 
         const isSwarmOrDrone = u => (typeof DRONE_IDS !== 'undefined' && DRONE_IDS.has(u.id)) || u.traits.includes('SWARM');
@@ -1262,7 +1283,7 @@ function resolveBattle(deckA, deckB, opts) {
                 const ammo = getAmmoProfile(u);
                 const ts = (u.traits.includes('SAT') && ammo.canSat) ? pickN(ground, 2) : [t];
                 const isTrueAt = unitHasTrueAt(u, ammo);
-                const abmScale = hasRoleFlag(u, 'FORMATION_SHIELD') ? 0.56 : 0.78;
+                const abmScale = (hasRoleFlag(u, 'FORMATION_SHIELD') ? 0.56 : 0.78) * (ground === rearGround ? u.formationRearShot : 1);
                 u.shots++;
                 for (const gTgt of ts) {
                   if (!gTgt) continue;
@@ -1471,9 +1492,11 @@ function randomDeck(rng, budget, locked, banned) {
   return null;
 }
 
-/* ---------- 批次模擬（沙盒／平衡工具） ---------- */
+/* ---------- 批次模擬（沙盒／平衡工具） ----------
+   formationsA／formationsB 可傳固定陣形，或 (event) => 陣形，讓各天候依實際地形布陣。 */
 function simulate(deckA, deckB, n, opts) {
   opts = opts || {};
+  const formationsFor = (value, ev) => (typeof value === 'function' ? value(ev) : value);
   const out = { n, win: 0, lose: 0, draw: 0, sumA: 0, sumB: 0, byEvent: {} };
   EVENTS.forEach(e => { out.byEvent[e.id] = { win: 0, n: 0 }; });
   const rng = mulberry32((opts.seed || 12345) >>> 0);
@@ -1481,7 +1504,10 @@ function simulate(deckA, deckB, n, opts) {
     const ev = opts.event || EVENTS[i % EVENTS.length];
     const docA = opts.docA || DOCTRINES[Math.floor(rng() * 3)].id;
     const docB = opts.docB || DOCTRINES[Math.floor(rng() * 3)].id;
-    const r = resolveBattle(deckA, deckB, { seed: Math.floor(rng() * 4294967296), event: ev, docA, docB });
+    const r = resolveBattle(deckA, deckB, {
+      seed: Math.floor(rng() * 4294967296), event: ev, docA, docB,
+      formationsA: formationsFor(opts.formationsA, ev), formationsB: formationsFor(opts.formationsB, ev)
+    });
     if (r.winner === 'A') { out.win++; out.byEvent[ev.id].win++; }
     else if (r.winner === 'B') out.lose++;
     else out.draw++;

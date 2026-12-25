@@ -35,6 +35,7 @@ jobs:
           node test/test_spatial_audio.js
           node test/test_engine_golden.js
           node test/test_cloud_sync_privacy.js
+          node test/test_tournament_round.js
           python3 tools/verify_integrity.py
           node tools/balance.js
           node tools/balance_guard.js

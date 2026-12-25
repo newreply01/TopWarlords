@@ -17,6 +17,13 @@ sys.stdout.reconfigure(encoding='utf-8')
 ROOT = Path(__file__).resolve().parents[1]
 PORT = 8139
 
+
+def block_live_services(context):
+    """以空回應取代 Firebase、PeerJS 與 GA：測試不可寫入正式站的造訪與對戰統計"""
+    for url in ("https://www.gstatic.com/**", "https://unpkg.com/**", "https://www.googletagmanager.com/**"):
+        context.route(url, lambda route: route.fulfill(status=200, content_type="application/javascript", body=""))
+
+
 server = subprocess.Popen(
     [sys.executable, "-c",
      "import functools, http.server, sys; "
@@ -33,6 +40,7 @@ try:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(service_workers='block')
+        block_live_services(context)
         context.set_default_timeout(60000)
 
         # 預先在 storage 設定已看過幫助與新手引導，避免新手彈窗阻擋點擊
@@ -125,9 +133,25 @@ try:
         assert theme_colors[0]['background'] != theme_colors[1]['background']
         assert theme_colors[0]['stats'] != theme_colors[1]['stats']
 
-        for width, height in [(1680, 900), (1440, 900), (1366, 768), (1280, 720), (1273, 588), (1019, 470), (1100, 800), (390, 844), (320, 740)]:
+        # 版面分界：≤1023px 為單一兵種分頁的精簡版面（手機、直放平板、橫放手機），≥1024px 為 5×5 全景
+        for width, height in [(1680, 900), (1440, 900), (1366, 768), (1280, 720), (1273, 588), (1100, 800), (1024, 768),
+                              (1019, 470), (820, 1180), (844, 390), (568, 320), (390, 844), (320, 740)]:
             page.set_viewport_size({"width": width, "height": height})
             page.wait_for_timeout(200)
+            page.evaluate("document.body.scrollTop = 0")  # 前一個尺寸的捲動檢查會留下捲動位置
+            controls = page.evaluate("""() => {
+                const box = el => el.getBoundingClientRect();
+                const inside = el => { const r = box(el); return r.width > 0 && r.left >= -1 && r.right <= document.documentElement.clientWidth + 1 && r.top >= -1 && r.bottom <= innerHeight + 1; };
+                const tabs = [...document.querySelectorAll('#modeTabs .mode-btn')];
+                return {
+                    launch: inside(document.querySelector('#btnGo')),
+                    modeTabs: tabs.length === 4 && tabs.every(t => inside(t) && t.scrollWidth <= t.clientWidth + 1)
+                        && tabs.slice(1).every((t, i) => box(tabs[i]).right <= box(t).left + 1),
+                    utilities: [...document.querySelectorAll('#hudUtilityGroup .icon-btn')].every(inside),
+                    firstCard: box([...document.querySelectorAll('.m-card')].find(c => box(c).width > 0)).top < box(document.querySelector('#commandDeck')).top
+                };
+            }""")
+            assert all(controls.values()), f"Primary controls are hidden or cut off at {width}x{height}: {controls}"
             readability = page.evaluate("""() => {
                 const cards = [...document.querySelectorAll('.m-card')];
                 const visible = cards.filter(card => card.getBoundingClientRect().width > 0);
@@ -167,11 +191,11 @@ try:
                         const briefStyle = briefEl ? getComputedStyle(briefEl) : null;
                         const briefRect = briefEl ? briefEl.getBoundingClientRect() : null;
                         const bounds = card.getBoundingClientRect();
-                        const compact = innerWidth > 768 && innerHeight <= 540;
-                        const midNarrow = innerWidth > 768 && innerWidth <= 1220;
+                        const compact = innerWidth >= 1024 && innerHeight <= 540;
+                        const midNarrow = innerWidth >= 1024 && innerWidth <= 1220;
                         const portrait = card.querySelector('.m-avatar-img');
                         const mobileBriefOk = !briefEl ? false : (
-                            innerWidth > 768
+                            innerWidth >= 1024
                                 ? briefStyle.display === 'none'
                                 : (briefStyle.display !== 'none' && briefRect.height > 0 && briefRect.height <= 24
                                    && briefRect.right <= info.right + 1 && briefRect.bottom <= bounds.bottom + 0.5)
@@ -194,7 +218,7 @@ try:
                             && getComputedStyle(card.querySelector('.m-stats b')).color !== 'rgba(0, 0, 0, 0)'
                             && parseFloat(getComputedStyle(card.querySelector('.m-stats b')).fontSize) >= 10.5;
                     }),
-                    onePage: innerWidth <= 768 || cards.every(card => {
+                    onePage: innerWidth < 1024 || cards.every(card => {
                         const rect = card.getBoundingClientRect();
                         const board = document.querySelector('#matrixBoard');
                         const footer = document.querySelector('#commandDeck').getBoundingClientRect();
@@ -207,17 +231,36 @@ try:
             assert readability["skills"] and readability["readable"], f"Unreadable selection cards at {width}px: {readability}"
             assert not readability["horizontalOverflow"], f"Selection overflow at {width}px"
             assert readability["onePage"], f"All 25 cards must fit without scrolling at {width}x{height}: {readability}"
-            last_card = page.locator(".col-category.mobile-active .m-card" if width <= 768 else ".col-category:first-child .m-card").last
+            last_card = page.locator(".col-category.mobile-active .m-card" if width < 1024 else ".col-category:first-child .m-card").last
             last_card.scroll_into_view_if_needed()
             assert last_card.is_visible(), f"Last card is inaccessible at {width}px"
             assert last_card.evaluate("(card) => {const r=card.getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight;}"), \
                 f"Last card cannot scroll into viewport at {width}px"
-            if width <= 768:
+            if width < 1024:
                 deck_before_details = page.evaluate("() => localStorage.getItem('wl15_deck')")
                 last_card.locator(".m-skill").click()
                 assert page.locator("#unitDetailModal").is_visible(), f"Skill details are inaccessible at {width}px"
                 assert page.evaluate("() => localStorage.getItem('wl15_deck')") == deck_before_details
                 page.locator("#btnUnitSheetClose").click()
+
+        # 多組史實羈絆同時成立時指揮列最擠：任何桌機寬度的開戰按鈕都必須完整可見
+        saved_deck = page.evaluate("() => { const s = __db15.state, d = s.deck.slice(); s.deck = ['ZHAOSHE', 'CAOREN', 'LIMU', 'MENGHUO', 'CAOCAO']; __db15.setMode('quick'); s.deck = ['ZHAOSHE', 'CAOREN', 'LIMU', 'MENGHUO', 'CAOCAO']; __db15.setMode('quick'); return d; }")
+        for width in (1024, 1100, 1180, 1249, 1250, 1280, 1366, 1440, 1536, 1680, 1920):
+            page.set_viewport_size({"width": width, "height": 760})
+            page.wait_for_timeout(120)
+            deck_fit = page.evaluate("""() => {
+                const go = document.querySelector('#btnGo').getBoundingClientRect();
+                const groups = ['.deck-left', '.deck-mid', '.deck-right'].map(s => document.querySelector(s).getBoundingClientRect());
+                return {
+                    bonds: document.querySelectorAll('#deckSynergyBar .bond-pill:not(.bond-summary)').length,
+                    bondsShown: [...document.querySelectorAll('#deckSynergyBar .bond-pill')].some(p => p.getBoundingClientRect().width > 0),
+                    launch: go.left >= 0 && go.right <= document.documentElement.clientWidth + 1,
+                    noOverlap: groups[0].right <= groups[1].left + 1 && groups[1].right <= groups[2].left + 1
+                };
+            }""")
+            assert deck_fit["bonds"] >= 2 and deck_fit["bondsShown"] and deck_fit["launch"] and deck_fit["noOverlap"], \
+                f"Command deck does not fit at {width}px: {deck_fit}"
+        page.evaluate("d => { __db15.state.deck = d; __db15.setMode('quick'); }", saved_deck)
         page.set_viewport_size({"width": 1280, "height": 720})
         page.locator(".m-card").first.scroll_into_view_if_needed()
         deck_before_details = page.evaluate("() => localStorage.getItem('wl15_deck')")
@@ -327,10 +370,29 @@ try:
 
         page.locator("#btnToggle3DView").click()
         assert page.locator("#battle3DWrapper").is_hidden()
-        for width, height in [(1680, 900), (1100, 800), (390, 844)]:
+        for width, height in [(2560, 1440), (1680, 900), (1100, 800), (1024, 768), (900, 1200), (390, 844)]:
             page.set_viewport_size({"width": width, "height": height})
             page.wait_for_timeout(150)
             if width >= 900:
+                battle_2d = page.evaluate("""() => {
+                    const box = element => element.getBoundingClientRect();
+                    const cards = [...document.querySelectorAll('#viewBattle .units-card-list .bu')];
+                    const outside = (selector, frame) => Math.round(Math.max(...[...document.querySelectorAll(selector)]
+                        .map(element => box(element).right - box(document.querySelector(frame)).right)));
+                    return {
+                        portrait: Math.min(...cards.map(card => box(card.querySelector('.bu-thumb')).height)),
+                        missingTraits: cards.filter(card => !card.querySelector('.bu-traits-wrap').getClientRects().length).length,
+                        cut: cards.flatMap(card => [...card.querySelectorAll('.bu-traits-wrap, .bu-metrics')])
+                            .filter(element => element.scrollWidth > element.clientWidth + 1).length,
+                        enemyColumn: outside('#teamB', '#battleIntelDialog'),
+                        unitTypes: outside('.holo-domain', '#holoRadarStrip'),
+                        phases: outside('#phaseSteps .ph', '.log-integrated-box')
+                    };
+                }""")
+                assert battle_2d['portrait'] >= 55 and not battle_2d['missingTraits'] and not battle_2d['cut'], \
+                    f"2D 部隊卡於 {width}px 頭像過小或資訊被截斷: {battle_2d}"
+                assert max(battle_2d['enemyColumn'], battle_2d['unitTypes'], battle_2d['phases']) <= 1, \
+                    f"2D 三欄於 {width}px 有內容超出畫面: {battle_2d}"
                 assert not page.locator('#battlePanelTabs').is_visible(), f"2D 桌機模式於 {width}px 不應顯示分頁切換列"
                 assert page.locator('#teamA').is_visible() and page.locator('.log-col').is_visible() and page.locator('#teamB').is_visible(), \
                     f"2D 模式於 {width}px 未同時顯示三欄"
@@ -383,7 +445,7 @@ try:
         # 6.5 行動端 (390x844) 備戰指揮列與首次引導排版實測
         page.set_viewport_size({"width": 390, "height": 844})
         page.wait_for_function(
-            "() => window.matchMedia('(max-width: 768px)').matches && document.querySelector('#commandDeck') && !document.querySelector('#commandDeck').hidden",
+            "() => window.matchMedia('(max-width: 1023px)').matches && document.querySelector('#commandDeck') && !document.querySelector('#commandDeck').hidden",
             timeout=5000,
         )
         page.wait_for_timeout(250)
@@ -413,7 +475,8 @@ try:
         assert mobile_deck["rand"]["bottom"] <= mobile_deck["go"]["top"] + 2, \
             f"Mobile #btnRand/#btnDeckMore row did not stay above #btnGo: {mobile_deck}"
 
-        fresh_mobile = browser.new_context(viewport={"width": 390, "height": 844})
+        fresh_mobile = browser.new_context(viewport={"width": 390, "height": 844}, service_workers='block')
+        block_live_services(fresh_mobile)
         fresh_page = fresh_mobile.new_page()
         fresh_page.on("pageerror", lambda err: errors.append(str(err)))
         fresh_page.goto(f"http://127.0.0.1:{PORT}/index.html")
@@ -437,8 +500,7 @@ try:
 
         # 8. 線上真人雙人房：私人/公開權限切換、公開大廳過濾、跨專案隔離與快速配對實測
         pvp_context = browser.new_context(viewport={"width": 1280, "height": 720}, service_workers='block')
-        pvp_context.route("https://www.gstatic.com/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=""))
-        pvp_context.route("https://unpkg.com/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=""))
+        block_live_services(pvp_context)
         pvp_context.add_init_script("""(() => {
             localStorage.setItem('wl15_onboard_done', 'true');
             localStorage.setItem('wl15_seen', '1');
@@ -912,7 +974,8 @@ try:
         print(f"[TEST 8] 線上真人雙人房（私人/公開切換、公開大廳隔離、立即加入與雙通道防斷房開戰）測試通過: {qm_check['code']}")
 
         # 9. 精選破局 (Daily Challenge $19~$25 超標 BOSS)：切換題庫、編組出擊與破局次數更新實測
-        daily_ctx = browser.new_context(viewport={"width": 1280, "height": 720})
+        daily_ctx = browser.new_context(viewport={"width": 1280, "height": 720}, service_workers='block')
+        block_live_services(daily_ctx)
         daily_page = daily_ctx.new_page()
         daily_page.on("pageerror", lambda err: errors.append(f"daily_page: {err}"))
         daily_page.goto(f"http://127.0.0.1:{PORT}/index.html")
@@ -941,6 +1004,9 @@ try:
             daily_overlap = daily_page.evaluate("""() => {
                 const mc = document.querySelector('#missionContent')?.getBoundingClientRect();
                 const dm = document.querySelector('.daily-mission-item')?.getBoundingClientRect();
+                // 精簡版面會換行，兩軸都相交才算重疊
+                const hit = (a, b) => Boolean(a && b && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1
+                    && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1);
                 const form = document.querySelector('#formationDropdown')?.getBoundingClientRect();
                 const right = document.querySelector('#missionRightTools')?.getBoundingClientRect();
                 return {
@@ -949,8 +1015,8 @@ try:
                     formLeft: form?.left || 0,
                     formRight: form?.right || 0,
                     rightLeft: right?.left || 0,
-                    bleedsForm: Boolean(dm && form && dm.right > form.left + 1),
-                    formBleedsRight: Boolean(form && right && form.right > right.left + 1),
+                    bleedsForm: hit(dm, form),
+                    formBleedsRight: hit(form, right),
                     overflow: document.documentElement.scrollWidth > window.innerWidth + 1
                 };
             }""")
